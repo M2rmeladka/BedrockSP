@@ -1,6 +1,6 @@
 # stratpick
 
-A small TTY session picker for Bedrock Linux and other logind-based systems.
+A small TTY session picker for Bedrock Linux and other logind-based systems. Fully vibecoded but ideologically fully unique.
 
 It replaces a display manager by running from a tty1 autologin shell, presenting a text menu, and launching the selected Wayland session inside the real logind session. No X server, no greeter daemon.
 
