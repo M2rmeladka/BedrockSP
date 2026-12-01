@@ -1,0 +1,613 @@
+#!/bin/sh
+# Bedrock session picker
+#
+# A small text-mode replacement for a display manager.  It discovers sessions
+# from every enabled stratum, runs each one in its own stratum, and launches
+# the selected session from a real tty login.
+
+set -u
+
+INIT_STRATUM=$(basename "$(readlink -f /bedrock/run/init-alias 2>/dev/null)" 2>/dev/null)
+# Test hook: simulate a different booted stratum without changing init-alias.
+[ -n "${SESSION_PICKER_INIT_STRATUM:-}" ] && INIT_STRATUM=$SESSION_PICKER_INIT_STRATUM
+
+LOG=
+LOG_DIR=
+SESSION_LOG=
+LIST=
+SEL_NUM=
+SEL_TYPE=
+SEL_STRATUM=
+SEL_NAME=
+SEL_EXEC=
+SEL_DESK=
+SEL_ID=
+
+usage() {
+	cat <<'USAGE'
+Usage: session-picker [--list | --test | --dry-run N]
+
+With no arguments, show the session menu and launch the selected session.
+Only Wayland sessions are listed: the picker runs inside a tty login session
+and does not start an X server for X11 sessions.
+
+Environment:
+  SESSION_PICKER_LOG=path   picker log (default: ~/.local/state/session-picker/picker.log)
+  SESSION_PICKER_LOG=none   disable picker and session logging
+  SESSION_PICKER_CHOICE=N   answer for tests / autorun
+  SESSION_PICKER_AUTORUN=1  launch SESSION_PICKER_CHOICE without prompting
+USAGE
+}
+
+init_log() {
+	if [ "${SESSION_PICKER_LOG:-auto}" = none ]; then
+		LOG=
+		return 0
+	fi
+
+	if [ -n "${SESSION_PICKER_LOG:-}" ]; then
+		LOG=$SESSION_PICKER_LOG
+	else
+		if [ -n "${XDG_STATE_HOME:-}" ]; then
+			state=$XDG_STATE_HOME
+		elif [ -n "${HOME:-}" ]; then
+			state=$HOME/.local/state
+		else
+			state=/tmp
+		fi
+		LOG="$state/session-picker/picker.log"
+	fi
+
+	LOG_DIR=${LOG%/*}
+	[ "$LOG_DIR" = "$LOG" ] && LOG_DIR=.
+
+	if ! mkdir -p "$LOG_DIR" 2>/dev/null || ! : >>"$LOG" 2>/dev/null; then
+		# A login shell normally has a writable HOME.  Keep diagnostics
+		# available even when it does not.
+		LOG="/tmp/session-picker-$(id -u 2>/dev/null || echo 0).log"
+		LOG_DIR=/tmp
+		: >>"$LOG" 2>/dev/null || { LOG=; LOG_DIR=; }
+	fi
+}
+
+init_log
+
+log() {
+	[ -n "$LOG" ] || return 0
+	printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >>"$LOG" 2>/dev/null || true
+}
+
+new_session_log() {
+	SESSION_LOG=
+	[ -n "$LOG" ] || return 0
+
+	stamp=$(date '+%Y%m%d-%H%M%S' 2>/dev/null) || stamp=unknown
+	id=${SEL_ID:-session}
+	SESSION_LOG="$LOG_DIR/session-$stamp-$id-$$.log"
+
+	if ! : >"$SESSION_LOG" 2>/dev/null; then
+		SESSION_LOG=
+		return 0
+	fi
+	ln -sfn "$SESSION_LOG" "$LOG_DIR/last-session.log" 2>/dev/null || true
+}
+
+cleanup() {
+	# shellcheck disable=SC2317  # called via trap
+	[ -n "$LIST" ] && rm -f "$LIST" "$LIST.tmp" 2>/dev/null
+}
+trap cleanup EXIT
+
+field() {
+	sed -n "s/^$2=//p" "$1" 2>/dev/null | head -n 1
+}
+
+strip_codes() {
+	sed 's/%[a-zA-Z]//g'
+}
+
+strata_priority() {
+	if [ -n "${INIT_STRATUM:-}" ]; then
+		printf '%s\n' "$INIT_STRATUM"
+	fi
+	brl list 2>/dev/null | while read -r s; do
+		[ -n "$s" ] || continue
+		[ "$s" = "${INIT_STRATUM:-}" ] && continue
+		[ "$s" = "bedrock" ] && continue
+		printf '%s\n' "$s"
+	done
+}
+
+stratum_for_path() {
+	p=$1
+	case "$p" in
+		/bedrock/strata/*)
+			printf '%s\n' "$p" | sed -n 's|^/bedrock/strata/\([^/]*\)/.*|\1|p'
+			return
+			;;
+	esac
+
+	for s in $STRATA_LIST; do
+		if [ -e "/bedrock/strata/$s$p" ]; then
+			printf '%s\n' "$s"
+			return
+		fi
+	done
+	printf ''
+}
+
+try_ok() {
+	stratum=$1
+	try=$2
+	[ -z "$try" ] && return 0
+
+	case "$try" in
+		/*)
+			# Absolute TryExec may already name a stratum path.
+			case "$try" in
+				/bedrock/strata/"$stratum"/*)
+					[ -x "$try" ]
+					;;
+				*)
+					if [ -n "$stratum" ] && [ "$stratum" != "${INIT_STRATUM:-}" ]; then
+						[ -x "/bedrock/strata/$stratum$try" ]
+					else
+						[ -x "$try" ]
+					fi
+					;;
+			esac
+			;;
+		*)
+			if [ -n "$stratum" ] && [ "$stratum" != "${INIT_STRATUM:-}" ]; then
+				# "command" is a shell builtin, so it cannot be passed to
+				# strat directly.  Run it through the stratum's shell.
+				# shellcheck disable=SC2016  # $1 is literal for the inner shell
+				strat "$stratum" sh -c 'command -v "$1" >/dev/null 2>&1' sh "$try"
+			else
+				command -v "$try" >/dev/null 2>&1
+			fi
+			;;
+	esac
+}
+
+adjust_exec() {
+	# Sway refuses to start on the proprietary NVIDIA driver unless it is
+	# given --unsupported-gpu.  The Debian wrapper already adds the flag;
+	# add it for native Sway session files in other strata.
+	type=$1
+	cmd=$2
+
+	if [ "$type" = wayland ]; then
+		first=${cmd%% *}
+		case "${first##*/}" in
+			sway)
+				case " $cmd " in
+					*" --unsupported-gpu "*) ;;
+					*) cmd="$cmd --unsupported-gpu" ;;
+				esac
+				;;
+		esac
+	fi
+
+	printf '%s\n' "$cmd"
+}
+
+prefix_exec() {
+	stratum=$1
+	exec=$2
+
+	case "$exec" in
+		"/bedrock/bin/strat "*)
+			rest=${exec#/bedrock/bin/strat }
+			sname=${rest%% *}
+			rest=${rest#* }
+			if [ -n "$sname" ] && [ "$sname" = "${INIT_STRATUM:-}" ] && [ "$rest" != "$sname" ]; then
+				printf '%s\n' "$rest"
+				return
+			fi
+			printf '%s\n' "$exec"
+			return
+			;;
+		"strat "*)
+			rest=${exec#strat }
+			sname=${rest%% *}
+			rest=${rest#* }
+			if [ -n "$sname" ] && [ "$sname" = "${INIT_STRATUM:-}" ] && [ "$rest" != "$sname" ]; then
+				printf '%s\n' "$rest"
+				return
+			fi
+			printf '%s\n' "$exec"
+			return
+			;;
+	esac
+
+	if [ -n "$stratum" ] && [ "$stratum" != "${INIT_STRATUM:-}" ]; then
+		printf '/bedrock/bin/strat %s %s\n' "$stratum" "$exec"
+	else
+		printf '%s\n' "$exec"
+	fi
+}
+
+collect_dirs() {
+	if [ -n "${SESSION_PICKER_DIRS:-}" ]; then
+		printf '%s\n' "$SESSION_PICKER_DIRS"
+		return
+	fi
+
+	# Native stratum sessions first, with the booted stratum first, so that
+	# duplicate session names prefer the current stratum.
+	for s in $STRATA_LIST; do
+		printf 'wayland|%s\n' "/bedrock/strata/$s/usr/share/wayland-sessions"
+		printf 'wayland|%s\n' "/bedrock/strata/$s/usr/local/share/wayland-sessions"
+		printf 'x11|%s\n'     "/bedrock/strata/$s/usr/share/xsessions"
+		printf 'x11|%s\n'     "/bedrock/strata/$s/usr/local/share/xsessions"
+	done
+
+	# Merged and cross-stratum views.
+	for d in \
+		/usr/share/wayland-sessions \
+		/usr/local/share/wayland-sessions \
+		/usr/share/xsessions \
+		/usr/local/share/xsessions \
+		/bedrock/cross/wayland-sessions \
+		/bedrock/cross/xsessions
+	do
+		case "$d" in
+			*wayland*) printf 'wayland|%s\n' "$d" ;;
+			*)         printf 'x11|%s\n'     "$d" ;;
+		esac
+	done
+
+	# Universal fallback for strata without native session files.
+	printf 'wayland|%s\n' /bedrock/share/universal-sddm/sessions/wayland
+	printf 'x11|%s\n'     /bedrock/share/universal-sddm/sessions/x11
+}
+
+build_list() {
+	LIST=$(mktemp "${TMPDIR:-/tmp}/session-picker.XXXXXX") || exit 1
+	SEEN=$(mktemp "${TMPDIR:-/tmp}/session-picker-seen.XXXXXX") || exit 1
+	: >"$LIST"
+	: >"$SEEN"
+
+	collect_dirs | while IFS='|' read -r type dir; do
+		[ -d "$dir" ] || continue
+		# The picker inherits the getty login session and does not start an
+		# X server, so X11 sessions would always fail.  Keep the menu to
+		# sessions that can actually run.  (Plasma is offered via Wayland.)
+		[ "$type" = x11 ] && continue
+		for f in "$dir"/*.desktop; do
+			[ -f "$f" ] || continue
+			base=${f##*/}
+
+			grep -Fxq "$base" "$SEEN" && continue
+			[ "$(field "$f" Hidden)" = "true" ] && continue
+			[ "$(field "$f" NoDisplay)" = "true" ] && continue
+
+			exec_line=$(field "$f" Exec | strip_codes)
+			[ -n "$exec_line" ] || continue
+
+			try=$(field "$f" TryExec)
+			stratum=$(stratum_for_path "$f")
+
+			# Universal session files already say which stratum provides them.
+			# Use that stratum for TryExec checks instead of the path's first
+			# stratum, otherwise Debian-only sessions disappear on Arch boots.
+			case "$exec_line" in
+				"/bedrock/bin/strat "*)
+					sname=${exec_line#/bedrock/bin/strat }
+					sname=${sname%% *}
+					[ -n "$sname" ] && stratum=$sname
+					;;
+				"strat "*)
+					sname=${exec_line#strat }
+					sname=${sname%% *}
+					[ -n "$sname" ] && stratum=$sname
+					;;
+			esac
+
+			if [ -n "$try" ] && ! try_ok "$stratum" "$try"; then
+				continue
+			fi
+
+			name=$(field "$f" Name)
+			[ -n "$name" ] || name=${base%.desktop}
+
+			desk=$(field "$f" DesktopNames)
+			[ -n "$desk" ] || desk=${base%.desktop}
+
+			exec_line=$(adjust_exec "$type" "$exec_line")
+			exec_line=$(prefix_exec "$stratum" "$exec_line")
+
+			printf '%s\n' "$base" >>"$SEEN"
+			printf '0\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+				"$type" "$stratum" "$name" "$exec_line" "$desk" "${base%.desktop}" \
+				>>"$LIST"
+		done
+	done
+
+	rm -f "$SEEN"
+
+	if [ -s "$LIST" ]; then
+		awk -F '\t' -v OFS='\t' '{ $1 = NR; print }' "$LIST" >"$LIST.tmp" &&
+			mv "$LIST.tmp" "$LIST"
+	fi
+}
+
+show_menu() {
+	printf '\n'
+	printf '  Bedrock Linux session picker\n'
+	printf '  host: %s   tty: %s   seat: %s\n\n' \
+		"$(hostname 2>/dev/null || echo unknown)" \
+		"${XDG_VTNR:-?}" "${XDG_SEAT:-?}"
+
+	if [ ! -s "$LIST" ]; then
+		printf '  No sessions found.\n\n'
+		return
+	fi
+
+	awk -F '\t' '{ printf "  %2d) %-30s [%s]\n", $1, $4, $2 }' "$LIST"
+	printf '\n  q) drop to a shell\n\n'
+}
+
+show_diagnostics() {
+	printf '  log: %s\n' "${LOG:-disabled}"
+	if [ -r /proc/driver/nvidia/version ]; then
+		kver=$(sed -n 's/.*Module for x86_64[[:space:]]*\([0-9][0-9.]*\).*/\1/p' \
+			/proc/driver/nvidia/version 2>/dev/null | head -n 1)
+		printf '  NVIDIA module: %s\n' "${kver:-unknown}"
+	else
+		printf '  NVIDIA module: not loaded\n'
+	fi
+	if [ -r /bedrock/share/session-picker/nvidia-compat/VERSION ]; then
+		cver=$(cat /bedrock/share/session-picker/nvidia-compat/VERSION 2>/dev/null)
+		printf '  NVIDIA compat: %s\n' "$cver"
+		if [ -n "${kver:-}" ] && [ "$kver" != "$cver" ]; then
+			printf '  WARNING: NVIDIA userspace mismatch; run: sudo refresh-nvidia-compat\n'
+		elif [ ! -e /bedrock/share/session-picker/nvidia-compat/libEGL_nvidia.so.0 ] ||
+		     [ ! -e /bedrock/share/session-picker/nvidia-compat/libnvidia-ml.so.1 ]; then
+			printf '  WARNING: NVIDIA compat links are broken; run: sudo refresh-nvidia-compat\n'
+		fi
+	fi
+	printf '  X11 sessions: hidden (the picker does not start an X server)\n'
+}
+
+parse_choice() {
+	n=$1
+	case "$n" in
+		''|*[!0-9]*) return 1 ;;
+	esac
+
+	line=$(awk -F '\t' -v n="$n" '$1 == n { print; exit }' "$LIST")
+	[ -n "$line" ] || return 1
+
+	SEL_NUM=$n
+	SEL_TYPE=$(printf '%s\n' "$line" | cut -f2)
+	SEL_STRATUM=$(printf '%s\n' "$line" | cut -f3)
+	SEL_NAME=$(printf '%s\n' "$line" | cut -f4)
+	SEL_EXEC=$(printf '%s\n' "$line" | cut -f5)
+	SEL_DESK=$(printf '%s\n' "$line" | cut -f6)
+	SEL_ID=$(printf '%s\n' "$line" | cut -f7)
+	return 0
+}
+
+prepare_env() {
+	export XDG_SESSION_TYPE="$SEL_TYPE"
+	export XDG_SESSION_DESKTOP="$SEL_ID"
+	export XDG_CURRENT_DESKTOP="$SEL_DESK"
+	export DESKTOP_SESSION="$SEL_ID"
+
+	# Never leak a display or startup token from the previous session.
+	unset XDG_ACTIVATION_TOKEN DESKTOP_STARTUP_ID
+	case "$SEL_TYPE" in
+		wayland) unset DISPLAY ;;
+		x11)     unset WAYLAND_DISPLAY ;;
+	esac
+
+	[ -n "${XDG_SEAT:-}" ] || { XDG_SEAT=seat0; export XDG_SEAT; }
+	[ -n "${XDG_SESSION_CLASS:-}" ] || { XDG_SESSION_CLASS=user; export XDG_SESSION_CLASS; }
+
+	if [ -z "${XDG_VTNR:-}" ]; then
+		vt=$(tty 2>/dev/null | sed -n 's|^/dev/tty\([0-9][0-9]*\)$|\1|p')
+		if [ -n "$vt" ]; then
+			XDG_VTNR=$vt
+			export XDG_VTNR
+		fi
+	fi
+
+	if [ -z "${XDG_RUNTIME_DIR:-}" ]; then
+		uid=$(id -u 2>/dev/null || echo "")
+		if [ -n "$uid" ] && [ -d "/run/user/$uid" ]; then
+			XDG_RUNTIME_DIR="/run/user/$uid"
+			export XDG_RUNTIME_DIR
+		fi
+	fi
+
+	if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -S "$XDG_RUNTIME_DIR/bus" ]; then
+		DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+		export DBUS_SESSION_BUS_ADDRESS
+	fi
+
+	# Start from a clean GPU environment so renderer overrides from the
+	# previous session cannot leak into this one.
+	unset GBM_BACKEND WLR_NO_HARDWARE_CURSORS __GLX_VENDOR_LIBRARY_NAME \
+		__GL_GSYNC_ALLOWED __GL_VRR_ALLOWED
+
+	# The NVIDIA kernel module is shared by every stratum, but the userspace
+	# libraries are not.  refresh-nvidia-compat installs matching libraries
+	# into the linker cache of mismatched strata.  These variables select the
+	# NVIDIA paths that cannot be inferred from the module alone.
+	if [ -r /proc/driver/nvidia/version ]; then
+		if [ "$SEL_TYPE" = wayland ]; then
+			GBM_BACKEND=${GBM_BACKEND:-nvidia-drm}
+			WLR_NO_HARDWARE_CURSORS=${WLR_NO_HARDWARE_CURSORS:-1}
+			export GBM_BACKEND WLR_NO_HARDWARE_CURSORS
+		fi
+		__GLX_VENDOR_LIBRARY_NAME=${__GLX_VENDOR_LIBRARY_NAME:-nvidia}
+		__GL_GSYNC_ALLOWED=${__GL_GSYNC_ALLOWED:-0}
+		__GL_VRR_ALLOWED=${__GL_VRR_ALLOWED:-0}
+		export __GLX_VENDOR_LIBRARY_NAME __GL_GSYNC_ALLOWED __GL_VRR_ALLOWED
+	fi
+
+	cd "${HOME:-/}" 2>/dev/null || cd /
+}
+
+launch_session() {
+	prepare_env
+	new_session_log
+	log "launch num=$SEL_NUM type=$SEL_TYPE stratum=$SEL_STRATUM id=$SEL_ID desktop=$SEL_DESK exec=$SEL_EXEC log=${SESSION_LOG:-none}"
+
+	pause_on_failure=${SESSION_PICKER_NO_PAUSE:-0}
+	unset SESSION_PICKER_AUTORUN SESSION_PICKER_CHOICE SESSION_PICKER_TEST \
+		SESSION_PICKER_DRY_RUN SESSION_PICKER_NO_PAUSE
+
+	if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && command -v dbus-run-session >/dev/null 2>&1; then
+		log "launch: wrapping in dbus-run-session"
+		set -- dbus-run-session -- /bin/sh -c "exec $SEL_EXEC"
+	else
+		set -- /bin/sh -c "exec $SEL_EXEC"
+	fi
+
+	if [ -n "$SESSION_LOG" ]; then
+		"$@" >>"$SESSION_LOG" 2>&1
+	else
+		"$@"
+	fi
+	status=$?
+	log "session exit status=$status id=$SEL_ID log=${SESSION_LOG:-none}"
+
+	if [ "$status" -eq 0 ]; then
+		printf '\n  %s ended normally.\n' "$SEL_NAME" >&2
+		[ -n "$SESSION_LOG" ] && printf '  Log: %s\n' "$SESSION_LOG" >&2
+		return 0
+	fi
+
+	printf '\n  %s exited with status %s.\n' "$SEL_NAME" "$status" >&2
+	if [ -n "$SESSION_LOG" ]; then
+		printf '  Log: %s\n\n' "$SESSION_LOG" >&2
+		tail -n 40 "$SESSION_LOG" 2>/dev/null | sed 's/^/  /' >&2
+	else
+		printf '  No session output was captured.\n' >&2
+	fi
+
+	if [ "$pause_on_failure" != 1 ] && [ -t 0 ]; then
+		printf '\n  Press Enter to return to the menu...' >&2
+		IFS= read -r _ || true
+	fi
+	return "$status"
+}
+
+dry_run() {
+	prepare_env
+	printf 'choice=%s\n' "$SEL_NUM"
+	printf 'name=%s\n' "$SEL_NAME"
+	printf 'type=%s\n' "$SEL_TYPE"
+	printf 'stratum=%s\n' "$SEL_STRATUM"
+	printf 'id=%s\n' "$SEL_ID"
+	printf 'desktop=%s\n' "$SEL_DESK"
+	printf 'exec=%s\n' "$SEL_EXEC"
+	printf 'XDG_SESSION_TYPE=%s\n' "$XDG_SESSION_TYPE"
+	printf 'XDG_SESSION_DESKTOP=%s\n' "$XDG_SESSION_DESKTOP"
+	printf 'XDG_CURRENT_DESKTOP=%s\n' "$XDG_CURRENT_DESKTOP"
+	printf 'DESKTOP_SESSION=%s\n' "$DESKTOP_SESSION"
+	printf 'XDG_RUNTIME_DIR=%s\n' "${XDG_RUNTIME_DIR:-}"
+	printf 'DBUS_SESSION_BUS_ADDRESS=%s\n' "${DBUS_SESSION_BUS_ADDRESS:-}"
+	printf 'GBM_BACKEND=%s\n' "${GBM_BACKEND:-}"
+	printf 'WLR_NO_HARDWARE_CURSORS=%s\n' "${WLR_NO_HARDWARE_CURSORS:-}"
+	printf 'log=%s\n' "$LOG"
+}
+
+mode=interactive
+choice=${SESSION_PICKER_CHOICE:-}
+
+# shellcheck disable=SC2209  # false positive: case patterns look like command subs
+case "${1:-}" in
+	--list)    mode=list ;;
+	--test)    mode=test ;;
+	--dry-run) mode=dryrun; [ $# -ge 2 ] && choice=$2 ;;
+	--help|-h) usage; exit 0 ;;
+	"") ;;
+	*) usage >&2; exit 2 ;;
+esac
+
+# shellcheck disable=SC2209  # false positive: assignment, not command sub
+[ "${SESSION_PICKER_TEST:-0}" = 1 ] && mode=test
+[ "${SESSION_PICKER_DRY_RUN:-0}" = 1 ] && mode=dryrun
+
+STRATA_LIST=$(strata_priority)
+build_list
+
+case "$mode" in
+	list)
+		cat "$LIST"
+		exit 0
+		;;
+	test)
+		log "test start uid=$(id -u 2>/dev/null) tty=$(tty 2>/dev/null) vt=${XDG_VTNR:-} seat=${XDG_SEAT:-} session=${XDG_SESSION_ID:-}"
+		if [ -n "$LOG" ]; then
+			{ show_menu; show_diagnostics; } | tee -a "$LOG"
+		else
+			show_menu
+			show_diagnostics
+		fi
+		log "test end rows=$(wc -l <"$LIST")"
+		exit 0
+		;;
+	dryrun)
+		if [ -z "$choice" ]; then
+			show_menu >&2
+			exit 2
+		fi
+		if ! parse_choice "$choice"; then
+			printf 'Invalid choice: %s\n' "$choice" >&2
+			exit 2
+		fi
+		dry_run
+		exit 0
+		;;
+esac
+
+log "interactive start uid=$(id -u 2>/dev/null) tty=$(tty 2>/dev/null) vt=${XDG_VTNR:-} seat=${XDG_SEAT:-} session=${XDG_SESSION_ID:-} rows=$(wc -l <"$LIST")"
+trap 'stty sane 2>/dev/null; exit 0' INT TERM HUP
+
+autorun=0
+[ "${SESSION_PICKER_AUTORUN:-0}" = 1 ] && autorun=1
+
+while :; do
+	printf '\033[H\033[2J' 2>/dev/null || clear 2>/dev/null || true
+	show_menu
+	if [ ! -s "$LIST" ]; then
+		exit 0
+	fi
+
+	auto_this=0
+	if [ "$autorun" = 1 ] && [ -n "$choice" ]; then
+		answer=$choice
+		choice=
+		auto_this=1
+	else
+		printf 'Select session number (q to quit): ' >&2
+		if ! IFS= read -r answer; then
+			printf '\n' >&2
+			break
+		fi
+	fi
+
+	case "$answer" in
+		q|Q|quit|exit) break ;;
+	esac
+
+	if ! parse_choice "$answer"; then
+		printf 'Invalid choice: %s\n' "$answer" >&2
+		sleep 1
+		[ "$auto_this" = 1 ] && exit 2
+		continue
+	fi
+
+	launch_session
+	status=$?
+	stty sane 2>/dev/null || true
+	[ "$auto_this" = 1 ] && exit "$status"
+done
+
+log "interactive end"
+exit 0

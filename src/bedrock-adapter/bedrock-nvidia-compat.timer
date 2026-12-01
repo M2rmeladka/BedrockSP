@@ -1,0 +1,10 @@
+[Unit]
+Description=Periodically refresh Bedrock NVIDIA userspace compatibility
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=30min
+Unit=bedrock-nvidia-compat.service
+
+[Install]
+WantedBy=timers.target

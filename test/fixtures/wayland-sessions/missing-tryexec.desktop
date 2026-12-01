@@ -1,0 +1,5 @@
+[Desktop Entry]
+Name=Missing TryExec
+Exec=/bin/true
+TryExec=/nonexistent/binary
+Type=Application

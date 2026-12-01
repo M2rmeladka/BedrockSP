@@ -1,0 +1,23 @@
+# Build artifacts
+build/
+dist/
+*.tar.gz
+stratpick-*/
+
+# Test artifacts
+/tmp/stratpick-test/
+
+# Logs
+*.log
+session-picker/
+
+# Editor
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db

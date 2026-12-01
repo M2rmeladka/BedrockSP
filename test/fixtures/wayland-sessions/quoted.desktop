@@ -1,0 +1,4 @@
+[Desktop Entry]
+Name=Quoted Exec
+Exec=sh -c "echo %f %u"
+Type=Application

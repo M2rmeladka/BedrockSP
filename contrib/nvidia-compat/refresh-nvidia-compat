@@ -1,0 +1,177 @@
+#!/bin/sh
+# Keep the NVIDIA userspace libraries used by mismatched strata in sync with
+# the single kernel module that Bedrock boots.
+#
+# The kernel module is provided by one stratum (usually Debian).  Other strata
+# may ship a different NVIDIA userspace version, which makes EGL/NVML fail with
+# "Driver/library version mismatch" or "NVRM: API mismatch".  This script
+# creates a small symlink farm pointing at the userspace from the stratum that
+# matches the loaded module, and adds it to the linker cache of strata whose
+# own userspace does not match.
+#
+# Run as root after a kernel or NVIDIA driver update:
+#   sudo /bedrock/share/session-picker/refresh-nvidia-compat
+
+set -eu
+
+COMPAT=/bedrock/share/session-picker/nvidia-compat
+CONF=/bedrock/share/session-picker/nvidia-compat.conf
+CONF_NAME=00-bedrock-nvidia-compat.conf
+
+if [ "$(id -u)" != 0 ]; then
+	printf 'refresh-nvidia-compat: must be run as root\n' >&2
+	exit 1
+fi
+
+[ -r /proc/driver/nvidia/version ] || {
+	printf 'refresh-nvidia-compat: no NVIDIA kernel module loaded; nothing to do\n'
+	exit 0
+}
+
+kver=$(sed -n 's/.*Module for x86_64[[:space:]]*\([0-9][0-9.]*\).*/\1/p' \
+	/proc/driver/nvidia/version 2>/dev/null | head -n 1)
+[ -n "$kver" ] || {
+	printf 'refresh-nvidia-compat: cannot parse kernel module version\n' >&2
+	exit 1
+}
+
+compat_ok() {
+	[ -r "$COMPAT/VERSION" ] || return 1
+	[ "$(cat "$COMPAT/VERSION" 2>/dev/null)" = "$kver" ] || return 1
+	[ -r "$COMPAT/10_nvidia.json" ] || return 1
+	[ -e "$COMPAT/libEGL_nvidia.so.0" ] || return 1
+	[ -e "$COMPAT/libGLX_nvidia.so.0" ] || return 1
+	[ -e "$COMPAT/libnvidia-ml.so.1" ] || return 1
+	for f in "$COMPAT"/*; do
+		[ -e "$f" ] || return 1
+	done
+	return 0
+}
+
+printf 'Kernel NVIDIA module: %s\n' "$kver"
+
+rebuilt=0
+if compat_ok; then
+	printf 'Compatibility userspace: up to date (%s)\n' "$kver"
+else
+	# Find the stratum whose userspace matches the loaded module.
+	src=
+	for s in $(/bedrock/bin/brl list 2>/dev/null); do
+		[ "$s" = bedrock ] && continue
+		for d in \
+			"/bedrock/strata/$s/usr/lib/x86_64-linux-gnu" \
+			"/bedrock/strata/$s/usr/lib64" \
+			"/bedrock/strata/$s/usr/lib"
+		do
+			[ -d "$d" ] || continue
+			for f in "$d"/libEGL_nvidia.so.*; do
+				[ -e "$f" ] || continue
+				v=${f##*.so.}
+				if [ "$v" = "$kver" ]; then
+					src=$d
+					break 3
+				fi
+			done
+		done
+	done
+
+	if [ -z "$src" ]; then
+		printf 'refresh-nvidia-compat: no stratum provides NVIDIA userspace %s\n' "$kver" >&2
+		printf 'Install matching NVIDIA userspace in one stratum first.\n' >&2
+		exit 1
+	fi
+
+	printf 'Matching userspace:     %s\n' "$src"
+
+	tmp="$COMPAT.tmp.$$"
+	rm -rf "$tmp"
+	mkdir -p "$tmp"
+
+	for pat in \
+		'libnvidia*.so*' \
+		'libEGL_nvidia*.so*' \
+		'libGLX_nvidia*.so*' \
+		'libcuda*.so*' \
+		'libnvcuvid*.so*' \
+		'libvdpau_nvidia*.so*'
+	do
+		for f in "$src"/$pat; do
+			[ -e "$f" ] || continue
+			ln -sfn "$f" "$tmp/$(basename "$f")"
+		done
+	done
+
+	cat >"$tmp/10_nvidia.json" <<EOF
+{
+    "file_format_version" : "1.0.0",
+    "ICD" : {
+        "library_path" : "$COMPAT/libEGL_nvidia.so.0"
+    }
+}
+EOF
+	printf '%s\n' "$kver" >"$tmp/VERSION"
+	chmod -R a+rX "$tmp"
+
+	rm -rf "$COMPAT.old"
+	if [ -d "$COMPAT" ]; then
+		mv "$COMPAT" "$COMPAT.old"
+	fi
+	mv "$tmp" "$COMPAT"
+	rm -rf "$COMPAT.old"
+	rebuilt=1
+fi
+
+cat >"$CONF" <<EOF
+# Bedrock: use NVIDIA userspace matching the shared kernel module.
+# Regenerate with /bedrock/share/session-picker/refresh-nvidia-compat.
+$COMPAT
+EOF
+chmod 644 "$CONF"
+
+# Add the compatibility path only to strata whose own userspace does not match
+# the loaded kernel module.  Matching strata keep their native libraries.
+for s in $(/bedrock/bin/brl list 2>/dev/null); do
+	[ "$s" = bedrock ] && continue
+	st=/bedrock/strata/$s
+	[ -d "$st/etc/ld.so.conf.d" ] || continue
+
+	match=
+	for f in \
+		"$st"/usr/lib/x86_64-linux-gnu/libEGL_nvidia.so."$kver" \
+		"$st"/usr/lib64/libEGL_nvidia.so."$kver" \
+		"$st"/usr/lib/libEGL_nvidia.so."$kver"
+	do
+		[ -e "$f" ] && match=1 && break
+	done
+
+	conf="$st/etc/ld.so.conf.d/$CONF_NAME"
+	if [ -n "$match" ]; then
+		if [ -e "$conf" ] || [ -L "$conf" ]; then
+			rm -f "$conf"
+			if /bedrock/bin/strat "$s" ldconfig >/dev/null 2>&1; then
+				printf '  %-10s native userspace matches; override removed\n' "$s"
+			else
+				printf '  %-10s WARNING: ldconfig failed\n' "$s" >&2
+			fi
+		else
+			printf '  %-10s native userspace matches; no override\n' "$s"
+		fi
+	else
+		changed=0
+		if [ "$(readlink "$conf" 2>/dev/null || true)" != "$CONF" ]; then
+			ln -sfn "$CONF" "$conf"
+			changed=1
+		fi
+		if [ "$rebuilt" = 1 ] || [ "$changed" = 1 ]; then
+			if /bedrock/bin/strat "$s" ldconfig >/dev/null 2>&1; then
+				printf '  %-10s using compatibility userspace\n' "$s"
+			else
+				printf '  %-10s WARNING: ldconfig failed\n' "$s" >&2
+			fi
+		else
+			printf '  %-10s using compatibility userspace (unchanged)\n' "$s"
+		fi
+	fi
+done
+
+printf 'NVIDIA compatibility userspace ready (%s).\n' "$kver"
