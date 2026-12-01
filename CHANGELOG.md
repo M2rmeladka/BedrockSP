@@ -20,6 +20,6 @@ All notable changes to this project will be documented in this format.
 - Autologin requires explicit user configuration
 - Session logs may contain program output (opt-out via `SESSION_PICKER_LOG=none`)
 
-## [0.1.0] - 2024-12-02
+## [0.1.0] - 2026-12-02
 
 Initial public release.
