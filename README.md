@@ -139,7 +139,8 @@ SESSION_PICKER_LOG=none stratpick --test
 | Bedrock strata | ✓ | manual | manual | manual |
 | No X server | ✓ | ✓ | ✗ | ✗ |
 | No daemon | ✓ | ✗ (greeter) | ✗ | ✗ |
-| Wayland only | ✓ | ✓ | both | both |
+| Wayland | ✓ | ✓ | ✓ | ✓ |
+| Xorg support | ✗ (planned) | ✓ | ✓ | ✓ |
 | Tiny (~600 lines) | ✓ | medium | large | small |
 | Autologin required | ✓ | optional | optional | optional |
 
