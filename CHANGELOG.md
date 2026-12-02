@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this format.
 
 ## [Unreleased]
 
+## [0.1.1f2] - 2026-12-02
+
+### Fixed
+- Plasma (Wayland) sessions launched from the TTY session picker exited with
+  status `127` because init-stratum sessions were started without a stratum
+  prefix, so `/usr/lib/plasma-dbus-run-session-if-needed` was resolved against
+  the hijacked/Debian root instead of the Arch stratum.
+
+### Added
+- Regression tests for init-stratum sessions keeping the `strat` prefix.
+- `SESSION_PICKER_SESSION_STRATUM` test hook for attributing fixture sessions
+  to a stratum.
+
 ## [0.1.1] - 2026-12-02
 
 ### Fixed
