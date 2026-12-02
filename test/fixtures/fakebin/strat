@@ -1,0 +1,15 @@
+#!/bin/sh
+# Mock strat command for tests
+# Usage: strat <stratum> <command> [args...]
+# Forwards to the real command, but prefixes with /bedrock/bin/strat <stratum> when needed
+
+if [ -n "${STRATPICK_NVIDIA_VERSION_FILE:-}" ] && [ -f "${STRATPICK_NVIDIA_VERSION_FILE}" ]; then
+    . "${STRATPICK_NVIDIA_VERSION_FILE}"
+fi
+
+stratum=$1
+shift
+
+# If no stratum prefix and not running as init stratum, add it
+# For tests, just forward the command
+exec "$@"

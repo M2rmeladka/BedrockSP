@@ -1,0 +1,7 @@
+#!/bin/sh
+# Mock brl command for tests
+# Lists strata available on the system
+
+echo "arch"
+echo "bedrock"
+echo "debian"

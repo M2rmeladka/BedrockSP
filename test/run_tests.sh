@@ -8,9 +8,19 @@ PROJECT_ROOT=$(cd "$SCRIPT_DIR/.." && pwd)
 PICKER=$PROJECT_ROOT/src/stratpick/stratpick
 FIXTURES=${TMPDIR:-/tmp}/stratpick-test
 
+# Support under-test NVIDIA version file (for hermetic testing without /proc)
+if [ -n "${STRATPICK_NVIDIA_VERSION_FILE:-}" ] && [ -f "${STRATPICK_NVIDIA_VERSION_FILE}" ]; then
+    # shellcheck source=/dev/null
+    . "${STRATPICK_NVIDIA_VERSION_FILE}"
+fi
+
 rm -rf "$FIXTURES"
 mkdir -p "$FIXTURES"
 cp -R "$SCRIPT_DIR/fixtures/." "$FIXTURES/"
+
+# Prepend fake bin directory so tests work without Bedrock strata installed.
+# Fake 'strat' and 'brl' commands are in $FIXTURES/fakebin/.
+export PATH="$FIXTURES/fakebin:$PATH"
 
 # The fixtures live outside /bedrock/strata, so tell the picker which stratum
 # they represent.  This keeps the expected exec prefix stable across boots.
