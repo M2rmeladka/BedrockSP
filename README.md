@@ -199,3 +199,32 @@ Session logs may contain program output. Set `SESSION_PICKER_LOG=none` if this i
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+## Troubleshooting
+
+### Session not appearing in list
+- Ensure `.desktop` files have `TryExec` or `Exec` fields pointing to existing binaries
+- Verify the session is in a Wayland `.desktop` directory (X11 entries are hidden)
+- Check `SESSION_PICKER_DIRS` points to valid directories
+- Run `stratpick --test` to see diagnostics
+
+### Wayland session fails to start
+- Run `stratpick --dry-run N` to see the exact exec command
+- Check `GBM_BACKEND=nvidia-drm`, `WLR_NO_HARDWARE_CURSORS=1`, and `__GL_*` env vars
+- Ensure NVIDIA driver is properly loaded: `modprobe nvidia`
+- Run `sudo /usr/local/share/stratpick/nvidia-compat/refresh-nvidia-compat` after driver updates
+
+### No sessions available
+- Verify `brl list` returns expected strata
+- Check `SESSION_PICKER_SESSION_STRATUM` is set correctly for your setup
+- Run `stratpick --test` to see the init stratum and diagnostics
+
+### NVIDIA compat issues
+- Ensure `/bedrock/share/session-picker/nvidia-compat/` exists and has files
+- Run `sudo /usr/local/share/stratpick/nvidia-compat/refresh-nvidia-compat` after driver updates
+- Check `cat /bedrock/share/session-picker/nvidia-compat/VERSION` matches kernel module version
+
+### Autologin not working
+- Verify `GETTY_DROPIN` exists: `ls -l /etc/systemd/system/getty@tty1.service.d/`
+- Check autologin.conf: `cat /etc/systemd/system/getty@tty1.service.d/autologin.conf`
+- Ensure `brl apply` has been run after adding strata

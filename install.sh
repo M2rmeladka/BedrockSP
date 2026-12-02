@@ -41,8 +41,13 @@ EOF
 log() { printf '  %s\n' "$*"; }
 err() { printf 'ERROR: %s\n' "$*" >&2; }
 
+# Verify we are running as root
+if [ "$(id -u)" != 0 ]; then
+    err "Must be run as root"
+    exit 1
+fi
+
 # Run command in dry-run mode or for real
-# If DRY_RUN is set, only log what would be done; otherwise execute
 do_run() {
     if [ "$DRY_RUN" = 1 ]; then
         log "DRY-RUN: $*"
@@ -52,12 +57,7 @@ do_run() {
     fi
 }
 
-# Verify we are running as root
-if [ "$(id -u)" != 0 ]; then
-    err "Must be run as root"
-    exit 1
-fi
-
+# Parse options
 while [ $# -gt 0 ]; do
     case "$1" in
         --user) USERNAME=$2; shift 2 ;;
@@ -70,39 +70,11 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-if [ "$(id -u)" != 0 ]; then
-    err "Must be run as root"
-    exit 1
-fi
-
-if [ "$INSTALL_NVIDIA" = 1 ] && [ "$INSTALL_BEDROCK" = 0 ]; then
-    err "--nvidia requires --bedrock"
-    exit 1
-fi
-
-if [ -n "$USERNAME" ] && ! id "$USERNAME" >/dev/null 2>&1; then
-    err "User '$USERNAME' does not exist"
-    exit 1
-fi
-
-SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
-SRC_PICKER=$SCRIPT_DIR/src/stratpick/stratpick
-
-if [ ! -f "$SRC_PICKER" ]; then
-    err "Source picker not found at $SRC_PICKER"
-    exit 1
-fi
-
-log "Installing stratpick to $BINDIR"
-run install -d "$BINDIR"
-run install -m 755 "$SRC_PICKER" "$BINDIR/stratpick"
-
 # Install getty drop-in autologin if --user was given (works with or without --bedrock)
 if [ -n "$USERNAME" ]; then
     log "Installing tty1 autologin for user: $USERNAME"
-    run install -d "$GETTY_DROPIN"
-    run install -m 644 "$SCRIPT_DIR/src/bedrock-adapter/autologin.conf" "$GETTY_DROPIN/autologin.conf"
-
+    do_run install -d "$GETTY_DROPIN"
+    do_run install -m 644 "$SCRIPT_DIR/src/bedrock-adapter/autologin.conf" "$GETTY_DROPIN/autologin.conf"
     # Update autologin user if provided
     if [ "$DRY_RUN" = 1 ]; then
         log "DRY-RUN: sed -i 's/--autologin .*/--autologin $USERNAME/' $GETTY_DROPIN/autologin.conf"
@@ -113,13 +85,13 @@ fi
 
 if [ "$INSTALL_BEDROCK" = 1 ]; then
     log "Installing Bedrock adapter to $SHAREDIR"
-    run install -d "$SHAREDIR"
+    do_run install -d "$SHAREDIR"
 
     # Session discovery helper (embedded in picker via SESSION_PICKER_DIRS)
     # but we also install the NVIDIA env for convenience
     # NVIDIA environment helper (sourced by picker when NVIDIA detected)
     # Not strictly needed — picker sets vars internally — but kept for reference
-    run install -d "$SHAREDIR/nvidia-env"
+    do_run install -d "$SHAREDIR/nvidia-env"
     if [ "$DRY_RUN" = 1 ]; then
         log "DRY-RUN: create $SHAREDIR/nvidia-env/10-nvidia.sh"
     else
@@ -137,7 +109,7 @@ if [ -r /proc/driver/nvidia/version ]; then
     export __GL_VRR_ALLOWED=${__GL_VRR_ALLOWED:-0}
 fi
 ENVEOF
-        run chmod 644 "$SHAREDIR/nvidia-env/10-nvidia.sh"
+        do_run chmod 644 "$SHAREDIR/nvidia-env/10-nvidia.sh"
     fi
 
     log "Bedrock adapter installed. Remember to run 'brl apply' after changes."
@@ -147,8 +119,8 @@ if [ "$INSTALL_NVIDIA" = 1 ]; then
     log "Installing NVIDIA compat service/timer"
 
     # Install service and timer
-    run install -m 644 "$SCRIPT_DIR/src/bedrock-adapter/bedrock-nvidia-compat.service" "$SYSTEMD_DIR/"
-    run install -m 644 "$SCRIPT_DIR/src/bedrock-adapter/bedrock-nvidia-compat.timer" "$SYSTEMD_DIR/"
+    do_run install -m 644 "$SCRIPT_DIR/src/bedrock-adapter/bedrock-nvidia-compat.service" "$SYSTEMD_DIR/"
+    do_run install -m 644 "$SCRIPT_DIR/src/bedrock-adapter/bedrock-nvidia-compat.timer" "$SYSTEMD_DIR/"
 
     # Install refresh-nvidia-compat script
     # Use Bedrock-specific path when --bedrock is active, otherwise use prefix path
@@ -157,13 +129,13 @@ if [ "$INSTALL_NVIDIA" = 1 ]; then
     else
         NVDIR="$SHAREDIR/nvidia-compat"
     fi
-    run install -d "$NVDIR"
-    run install -m 755 "$SCRIPT_DIR/contrib/nvidia-compat/refresh-nvidia-compat" "$NVDIR/"
-    run install -m 644 "$SCRIPT_DIR/contrib/nvidia-compat/nvidia-compat.conf" "$NVDIR/"
+    do_run install -d "$NVDIR"
+    do_run install -m 755 "$SCRIPT_DIR/contrib/nvidia-compat/refresh-nvidia-compat" "$NVDIR/"
+    do_run install -m 644 "$SCRIPT_DIR/contrib/nvidia-compat/nvidia-compat.conf" "$NVDIR/"
 
     if [ "$DRY_RUN" = 0 ]; then
-        systemctl daemon-reload
-        systemctl enable --now bedrock-nvidia-compat.timer
+        do_run systemctl daemon-reload
+        do_run systemctl enable --now bedrock-nvidia-compat.timer
         log "NVIDIA compat timer enabled"
     else
         log "DRY-RUN: systemctl daemon-reload && systemctl enable --now bedrock-nvidia-compat.timer"
