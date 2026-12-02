@@ -153,7 +153,7 @@ SESSION_PICKER_SESSION_STRATUM=arch SESSION_PICKER_DIRS="wayland|/path" \
 | No X server | ✓ | ✓ | ✗ | ✗ |
 | No daemon | ✓ | ✗ (greeter) | ✗ | ✗ |
 | Wayland | ✓ | ✓ | ✓ | ✓ |
-| Xorg support | ✓ | ✓ | ✓ | ✓ |
+| Xorg support | ✗ | ✓ | ✓ | ✓ |
 | Tiny ≤600 lines | ✓ | medium | large | small |
 | Autologin required | ✓ | optional | optional | optional |
 
