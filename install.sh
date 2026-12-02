@@ -40,7 +40,10 @@ EOF
 
 log() { printf '  %s\n' "$*"; }
 err() { printf 'ERROR: %s\n' "$*" >&2; }
-run() {
+
+# Run command in dry-run mode or for real
+# If DRY_RUN is set, only log what would be done; otherwise execute
+do_run() {
     if [ "$DRY_RUN" = 1 ]; then
         log "DRY-RUN: $*"
     else
@@ -48,6 +51,12 @@ run() {
         "$@"
     fi
 }
+
+# Verify we are running as root
+if [ "$(id -u)" != 0 ]; then
+    err "Must be run as root"
+    exit 1
+fi
 
 while [ $# -gt 0 ]; do
     case "$1" in

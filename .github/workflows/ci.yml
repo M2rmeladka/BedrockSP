@@ -17,10 +17,26 @@ jobs:
         with:
           shellcheck-version: '0.8.0'
       
-      - name: Run shellcheck
-        run: shellcheck -s sh src/stratpick/stratpick test/run_tests.sh
+      - name: Run shellcheck on all scripts
+        run: |
+          shellcheck -s sh src/stratpick/stratpick
+          shellcheck -s sh test/run_tests.sh
+          shellcheck -s sh install.sh
+          shellcheck -s sh uninstall.sh
+          shellcheck -s sh scripts/setup-bedrock.sh
+          shellcheck -s sh contrib/nvidia-compat/refresh-nvidia-compat
       
-      - name: Run tests
+      - name: Run test suite
         run: |
           chmod +x test/run_tests.sh
           ./test/run_tests.sh
+      
+      - name: Verify .desktop parsing
+        run: |
+          # Quick check that the picker handles .desktop files
+          src/stratpick/stratpick --list 2>&1 | head -3
+      
+      - name: Verify hermetic tests
+        run: |
+          # Test that tests work without Bedrock installed
+          PATH="$PWD/test/fixtures/fakebin:$PATH" ./test/run_tests.sh

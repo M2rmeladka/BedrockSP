@@ -48,6 +48,23 @@ fi
 
 log "Removing stratpick from $PREFIX"
 
+# Ask for confirmation unless --dry-run is used
+if [ "$DRY_RUN" = 0 ]; then
+    printf 'This will remove:\n'
+    printf '  - %s/stratpick\n' "$BINDIR"
+    printf '  - %s' "$SHAREDIR"
+    if [ -f "$GETTY_DROPIN/autologin.conf" ]; then
+        printf '  - %s' "$GETTY_DROPIN/autologin.conf"
+    fi
+    printf '  - systemd services/timers: bedrock-nvidia-compat.*\n'
+    printf '\nProceed? [y/N] ' >&2
+    read -r yn <&2
+    case "$yn" in
+        y|Y) : ;;
+        *) log "Aborted by user"; exit 0 ;;
+    esac
+fi
+
 # Stop and disable services first
 if [ "$DRY_RUN" = 0 ]; then
     systemctl disable --now bedrock-nvidia-compat.timer 2>/dev/null || true
@@ -70,17 +87,24 @@ run rm -f "$SYSTEMD_DIR/timers.target.wants/bedrock-nvidia-compat.timer"
 
 # Remove NVIDIA compat farm
 # Check both possible locations and remove empty directories
+# Only remove if they exist and are empty (don't touch user data)
 if [ "$DRY_RUN" = 0 ]; then
     # Bedrock-specific path
     if [ -d /bedrock/share/session-picker/nvidia-compat ]; then
         if [ -z "$(ls -A /bedrock/share/session-picker/nvidia-compat 2>/dev/null)" ]; then
             rmdir /bedrock/share/session-picker/nvidia-compat 2>/dev/null || true
+            log "Removed Bedrock nvidia-compat farm"
         fi
     fi
     # Prefix path
     if [ -d "$SHAREDIR/nvidia-compat" ]; then
-        if [ -z "$(ls -A "$SHAREDIR/nvidia-compat" 2>/dev/null)" ]; then
-            rmdir "$SHAREDIR/nvidia-compat" 2>/dev/null || true
+        # Only remove if it's empty and was created by this installer
+        # (check for our marker file or the conf file)
+        if [ -f "$SHAREDIR/nvidia-compat/nvidia-compat.conf" ]; then
+            if [ -z "$(ls -A "$SHAREDIR/nvidia-compat" 2>/dev/null)" ]; then
+                rmdir "$SHAREDIR/nvidia-compat" 2>/dev/null || true
+                log "Removed prefix nvidia-compat farm"
+            fi
         fi
     fi
 else
@@ -89,3 +113,5 @@ fi
 
 log "Uninstall complete."
 log "Note: User session logs in ~/.local/state/stratpick/ were NOT removed."
+# ldconfig is typically run by the system, not by uninstall scripts
+# If needed, run: sudo ldconfig
