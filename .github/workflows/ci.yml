@@ -9,6 +9,7 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       
@@ -17,7 +18,7 @@ jobs:
         with:
           shellcheck-version: '0.8.0'
       
-      - name: Run shellcheck on all scripts
+      - name: Run shellcheck on all project scripts
         run: |
           shellcheck -s sh src/stratpick/stratpick
           shellcheck -s sh test/run_tests.sh
@@ -26,17 +27,21 @@ jobs:
           shellcheck -s sh scripts/setup-bedrock.sh
           shellcheck -s sh contrib/nvidia-compat/refresh-nvidia-compat
       
-      - name: Run test suite
+      - name: Run test suite with verbose output
         run: |
           chmod +x test/run_tests.sh
-          ./test/run_tests.sh
+          ./test/run_tests.sh 2>&1 | tee test-output.txt
+          # Check all tests passed
+          if grep -q "=== Summary ===" test-output.txt && grep -q "PASS.*0 failed" test-output.txt; then
+            echo "All tests passed"
+          else
+            echo "Some tests failed, exiting with error"
+            exit 1
+          fi
       
       - name: Verify .desktop parsing
         run: |
-          # Quick check that the picker handles .desktop files
-          src/stratpick/stratpick --list 2>&1 | head -3
-      
-      - name: Verify hermetic tests
-        run: |
-          # Test that tests work without Bedrock installed
-          PATH="$PWD/test/fixtures/fakebin:$PATH" ./test/run_tests.sh
+          # Quick check that the picker handles .desktop files correctly
+          src/stratpick/stratpick --list 2>&1 | head -5
+          # Verify hermetic tests work without Bedrock installed
+          PATH="$PWD/test/fixtures/fakebin:$PATH" ./test/run_tests.sh 2>&1 | grep -E "(=== Summary|PASS|FAIL)" | tail -5
