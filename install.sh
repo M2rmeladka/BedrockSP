@@ -157,7 +157,7 @@ if [ -n "$USERNAME" ]; then
     log "The picker will start on tty1 after reboot."
     log ""
     log "To also start from your shell (fish/zsh/bash), add to your login config:"
-    log "  if [ -z \"\$WAYLAND_DISPLAY\" ] && [ -z \"\$DISPLAY\" ] && [ \"\$XDG_VTNR\" = 1 ]; then"
+    log "  if [ -z \"\$WAYLAND_DISPLAY\" ] && [ -z \"\$DISPLAY\" ] && [ -z \"\$STRATPICK_ACTIVE\" ] && [ \"\$XDG_VTNR\" = 1 ]; then"
     log "      exec /usr/local/bin/stratpick"
     log "  fi"
 fi

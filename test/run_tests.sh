@@ -6,7 +6,11 @@ set -eu
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 PROJECT_ROOT=$(cd "$SCRIPT_DIR/.." && pwd)
 PICKER=$PROJECT_ROOT/src/stratpick/stratpick
-FIXTURES=/tmp/stratpick-test
+FIXTURES=${TMPDIR:-/tmp}/stratpick-test
+
+rm -rf "$FIXTURES"
+mkdir -p "$FIXTURES"
+cp -R "$SCRIPT_DIR/fixtures/." "$FIXTURES/"
 
 PASS=0
 FAIL=0
@@ -100,7 +104,8 @@ echo ""
 echo "Test 5: --dry-run entry 1 (Niri)"
 out=$(run_picker --dry-run 1)
 assert_contains "$out" "name=Niri" "dry-run shows niri name"
-assert_contains "$out" "exec=/bedrock/bin/strat arch niri-session" "dry-run shows niri-session with strat prefix (no --unsupported-gpu)"
+assert_contains "$out" "exec=/bedrock/bin/strat arch niri-session -l" "dry-run adds -l to niri-session"
+assert_contains "$out" "STRATPICK_ACTIVE=1" "dry-run marks picker as active"
 
 echo ""
 echo "Test 6: --dry-run entry 2 (Quoted Exec) - codes stripped"
@@ -138,6 +143,24 @@ echo "Test 11: Sway gets --unsupported-gpu only once"
 out=$(run_picker --dry-run 3)
 count=$(echo "$out" | grep -c 'unsupported-gpu' || true)
 assert_eq "$count" "1" "unsupported-gpu appears exactly once"
+
+echo ""
+echo "Test 12: logind session lookup uses the tty column"
+mkdir -p "$FIXTURES/fakebin"
+cat >"$FIXTURES/fakebin/tty" <<'EOF'
+#!/bin/sh
+printf '/dev/tty9\n'
+EOF
+cat >"$FIXTURES/fakebin/loginctl" <<'EOF'
+#!/bin/sh
+printf ' 99 1000 m2 seat0 12345 user tty9 no -\n'
+EOF
+chmod +x "$FIXTURES/fakebin/tty" "$FIXTURES/fakebin/loginctl"
+out=$(env -u XDG_SESSION_ID -u XDG_VTNR PATH="$FIXTURES/fakebin:$PATH" \
+    SESSION_PICKER_LOG=none SESSION_PICKER_DIRS="wayland|$FIXTURES/wayland-sessions" \
+    "$PICKER" --dry-run 1 2>&1 || true)
+assert_contains "$out" "XDG_SESSION_ID=99" "logind lookup finds session id from tty column"
+assert_contains "$out" "XDG_VTNR=9" "tty name also provides VT number"
 
 # Summary
 echo ""

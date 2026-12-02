@@ -36,6 +36,7 @@ Environment:
   SESSION_PICKER_LOG=none   disable picker and session logging
   SESSION_PICKER_CHOICE=N   answer for tests / autorun
   SESSION_PICKER_AUTORUN=1  launch SESSION_PICKER_CHOICE without prompting
+  STRATPICK_ACTIVE=1        internal: suppress login-shell re-launch hooks
 USAGE
 }
 
@@ -184,6 +185,19 @@ adjust_exec() {
 				case " $cmd " in
 					*" --unsupported-gpu "*) ;;
 					*) cmd="$cmd --unsupported-gpu" ;;
+				esac
+				;;
+			niri-session)
+				# niri-session re-execs a login shell to import the user's
+				# environment.  The picker already runs from a login shell,
+				# and that re-exec can trigger shell startup hooks which
+				# start the picker again.  -l means "already a login shell".
+				case " $cmd " in
+					*" -l "*) ;;
+					*)
+						rest=${cmd#"$first"}
+						cmd="$first -l$rest"
+						;;
 				esac
 				;;
 		esac
@@ -396,15 +410,35 @@ prepare_env() {
 	export XDG_CURRENT_DESKTOP="$SEL_DESK"
 	export DESKTOP_SESSION="$SEL_ID"
 
-	# Never leak a display or startup token from the previous session.
-	unset XDG_ACTIVATION_TOKEN DESKTOP_STARTUP_ID
-	case "$SEL_TYPE" in
-		wayland) unset DISPLAY ;;
-		x11)     unset WAYLAND_DISPLAY ;;
-	esac
+	# Never leak a display or startup token from the previous session.  A tty
+	# picker must start a real DRM/input session, not a nested compositor.
+	unset XDG_ACTIVATION_TOKEN DESKTOP_STARTUP_ID DISPLAY WAYLAND_DISPLAY
+
+	# Session helpers such as niri-session re-exec a login shell.  Mark the
+	# environment so shell startup hooks do not launch the picker again.
+	STRATPICK_ACTIVE=1
+	export STRATPICK_ACTIVE
 
 	[ -n "${XDG_SEAT:-}" ] || { XDG_SEAT=seat0; export XDG_SEAT; }
 	[ -n "${XDG_SESSION_CLASS:-}" ] || { XDG_SESSION_CLASS=user; export XDG_SESSION_CLASS; }
+
+	# Prefer the logind session that owns this tty.  The environment can
+	# contain an id from an earlier login (or from the user manager), and
+	# Plasma/KWin will try to activate that stale session.
+	tty_name=$(tty 2>/dev/null | sed 's|^/dev/||')
+	case "$tty_name" in
+		tty[0-9]*)
+			if command -v loginctl >/dev/null 2>&1; then
+				session_id=$(loginctl list-sessions --no-legend 2>/dev/null |
+					awk -v tty="$tty_name" '{
+						for (i = 1; i <= NF; i++)
+							if ($i == tty) { print $1; exit }
+					}')
+				[ -n "$session_id" ] && XDG_SESSION_ID=$session_id
+			fi
+			;;
+	esac
+	[ -n "${XDG_SESSION_ID:-}" ] && export XDG_SESSION_ID
 
 	if [ -z "${XDG_VTNR:-}" ]; then
 		vt=$(tty 2>/dev/null | sed -n 's|^/dev/tty\([0-9][0-9]*\)$|\1|p')
@@ -451,8 +485,33 @@ prepare_env() {
 	cd "${HOME:-/}" 2>/dev/null || cd /
 }
 
+sync_user_manager() {
+	# Plasma and Niri start parts of the session through the systemd user
+	# manager.  On a tty login that manager is often a separate "manager"
+	# session, and its environment can still contain a session id or display
+	# from a previous boot.  KWin then tries to activate the wrong logind
+	# session and cannot open /dev/dri/card0.  Keep the identity variables
+	# current and remove per-session display state before every launch.
+	command -v systemctl >/dev/null 2>&1 || return 0
+	systemctl --user show-environment >/dev/null 2>&1 || return 0
+
+	systemctl --user unset-environment \
+		WAYLAND_DISPLAY DISPLAY XDG_ACTIVATION_TOKEN DESKTOP_STARTUP_ID \
+		SWAYSOCK NIRI_SOCKET HYPRLAND_INSTANCE_SIGNATURE \
+		2>/dev/null || true
+
+	systemctl --user import-environment \
+		XDG_SESSION_ID XDG_SESSION_TYPE XDG_SESSION_DESKTOP \
+		XDG_CURRENT_DESKTOP DESKTOP_SESSION XDG_SEAT XDG_VTNR \
+		XDG_SESSION_CLASS XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS \
+		2>/dev/null || true
+
+	systemctl --user reset-failed 2>/dev/null || true
+}
+
 launch_session() {
 	prepare_env
+	sync_user_manager
 	new_session_log
 	log "launch num=$SEL_NUM type=$SEL_TYPE stratum=$SEL_STRATUM id=$SEL_ID desktop=$SEL_DESK exec=$SEL_EXEC log=${SESSION_LOG:-none}"
 
@@ -509,6 +568,10 @@ dry_run() {
 	printf 'XDG_SESSION_DESKTOP=%s\n' "$XDG_SESSION_DESKTOP"
 	printf 'XDG_CURRENT_DESKTOP=%s\n' "$XDG_CURRENT_DESKTOP"
 	printf 'DESKTOP_SESSION=%s\n' "$DESKTOP_SESSION"
+	printf 'XDG_SESSION_ID=%s\n' "${XDG_SESSION_ID:-}"
+	printf 'XDG_SEAT=%s\n' "${XDG_SEAT:-}"
+	printf 'XDG_VTNR=%s\n' "${XDG_VTNR:-}"
+	printf 'STRATPICK_ACTIVE=%s\n' "${STRATPICK_ACTIVE:-}"
 	printf 'XDG_RUNTIME_DIR=%s\n' "${XDG_RUNTIME_DIR:-}"
 	printf 'DBUS_SESSION_BUS_ADDRESS=%s\n' "${DBUS_SESSION_BUS_ADDRESS:-}"
 	printf 'GBM_BACKEND=%s\n' "${GBM_BACKEND:-}"

@@ -11,7 +11,9 @@ It replaces a display manager by running from a tty1 autologin shell, presenting
 - Handles Bedrock Linux strata: runs sessions in their native stratum, prefixes cross-stratum sessions with `/bedrock/bin/strat <stratum>`
 - Adds `--unsupported-gpu` to native Sway entries when the NVIDIA driver is loaded
 - Sets up a clean Wayland/NVIDIA environment per session
-- Logs picker decisions and session output to `~/.local/state/stratpick/`
+- Synchronizes the systemd user-manager session identity before launch (needed by Plasma/KWin and Niri)
+- Avoids the `niri-session` login-shell re-exec loop with `STRATPICK_ACTIVE`
+- Logs picker decisions and session output to `~/.local/state/session-picker/`
 - Provides `--list`, `--test`, `--dry-run` for scripting and debugging
 
 ## What it doesn't do
@@ -57,10 +59,15 @@ sudo install -m 755 src/stratpick/stratpick /usr/local/bin/stratpick
 Then add to your shell login (`.profile`, `.zprofile`, fish `config.fish`):
 
 ```sh
-if [ -z "$WAYLAND_DISPLAY" ] && [ -z "$DISPLAY" ] && [ "$XDG_VTNR" = 1 ]; then
+if [ -z "$WAYLAND_DISPLAY" ] && [ -z "$DISPLAY" ] && \
+   [ -z "$STRATPICK_ACTIVE" ] && [ "$XDG_VTNR" = 1 ]; then
     exec /usr/local/bin/stratpick
 fi
 ```
+
+The `STRATPICK_ACTIVE` guard is important: some session helpers (notably
+`niri-session`) re-exec a login shell to import the user environment. Without
+the guard that shell would start the picker again instead of the session.
 
 Session directories default to:
 
@@ -111,7 +118,7 @@ sudo systemctl enable --now bedrock-nvidia-compat.timer
 ## Session log location
 
 ```
-~/.local/state/stratpick/
+~/.local/state/session-picker/
 ├── picker.log              # picker decisions
 ├── session-<stamp>-<id>.log # per-session output
 └── last-session.log        # symlink to most recent session log
