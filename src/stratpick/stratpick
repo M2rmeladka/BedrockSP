@@ -121,6 +121,12 @@ strata_priority() {
 
 stratum_for_path() {
 	p=$1
+	# Test hook: attribute fixture sessions to a known stratum without
+	# depending on where /tmp happens to be mounted for the current boot.
+	if [ -n "${SESSION_PICKER_SESSION_STRATUM:-}" ]; then
+		printf '%s\n' "$SESSION_PICKER_SESSION_STRATUM"
+		return
+	fi
 	case "$p" in
 		/bedrock/strata/*)
 			printf '%s\n' "$p" | sed -n 's|^/bedrock/strata/\([^/]*\)/.*|\1|p'
@@ -150,7 +156,7 @@ try_ok() {
 					[ -x "$try" ]
 					;;
 				*)
-					if [ -n "$stratum" ] && [ "$stratum" != "${INIT_STRATUM:-}" ]; then
+					if [ -n "$stratum" ]; then
 						[ -x "/bedrock/strata/$stratum$try" ]
 					else
 						[ -x "$try" ]
@@ -159,7 +165,7 @@ try_ok() {
 			esac
 			;;
 		*)
-			if [ -n "$stratum" ] && [ "$stratum" != "${INIT_STRATUM:-}" ]; then
+			if [ -n "$stratum" ]; then
 				# "command" is a shell builtin, so it cannot be passed to
 				# strat directly.  Run it through the stratum's shell.
 				# shellcheck disable=SC2016  # $1 is literal for the inner shell
@@ -211,31 +217,18 @@ prefix_exec() {
 	exec=$2
 
 	case "$exec" in
-		"/bedrock/bin/strat "*)
-			rest=${exec#/bedrock/bin/strat }
-			sname=${rest%% *}
-			rest=${rest#* }
-			if [ -n "$sname" ] && [ "$sname" = "${INIT_STRATUM:-}" ] && [ "$rest" != "$sname" ]; then
-				printf '%s\n' "$rest"
-				return
-			fi
-			printf '%s\n' "$exec"
-			return
-			;;
-		"strat "*)
-			rest=${exec#strat }
-			sname=${rest%% *}
-			rest=${rest#* }
-			if [ -n "$sname" ] && [ "$sname" = "${INIT_STRATUM:-}" ] && [ "$rest" != "$sname" ]; then
-				printf '%s\n' "$rest"
-				return
-			fi
+		"/bedrock/bin/strat "*|"strat "*)
+			# The session file already selects a stratum; keep it as is.
 			printf '%s\n' "$exec"
 			return
 			;;
 	esac
 
-	if [ -n "$stratum" ] && [ "$stratum" != "${INIT_STRATUM:-}" ]; then
+	# The root filesystem is the hijacked stratum, not necessarily the init
+	# stratum.  Even an init-stratum session can therefore need the stratum
+	# prefix: Arch Plasma lives in /bedrock/strata/arch/usr/lib, while the
+	# unprefixed /usr/lib is Debian's.
+	if [ -n "$stratum" ]; then
 		printf '/bedrock/bin/strat %s %s\n' "$stratum" "$exec"
 	else
 		printf '%s\n' "$exec"
@@ -359,12 +352,17 @@ show_menu() {
 		return
 	fi
 
-	awk -F '\t' '{ printf "  %2d) %-30s [%s]\n", $1, $4, $2 }' "$LIST"
+	awk -F '\t' -v init="${INIT_STRATUM:-}" '{
+		tag = $2
+		if ($3 != "" && $3 != init) tag = $2 ", " $3
+		printf "  %2d) %-30s [%s]\n", $1, $4, tag
+	}' "$LIST"
 	printf '\n  q) drop to a shell\n\n'
 }
 
 show_diagnostics() {
 	printf '  log: %s\n' "${LOG:-disabled}"
+	printf '  init stratum: %s\n' "${INIT_STRATUM:-unknown}"
 	if [ -r /proc/driver/nvidia/version ]; then
 		kver=$(sed -n 's/.*Module for x86_64[[:space:]]*\([0-9][0-9.]*\).*/\1/p' \
 			/proc/driver/nvidia/version 2>/dev/null | head -n 1)
@@ -410,9 +408,11 @@ prepare_env() {
 	export XDG_CURRENT_DESKTOP="$SEL_DESK"
 	export DESKTOP_SESSION="$SEL_ID"
 
-	# Never leak a display or startup token from the previous session.  A tty
-	# picker must start a real DRM/input session, not a nested compositor.
-	unset XDG_ACTIVATION_TOKEN DESKTOP_STARTUP_ID DISPLAY WAYLAND_DISPLAY
+	# Never leak a display, startup token, or session path from the previous
+	# session.  A tty picker must start a real DRM/input session, not a nested
+	# compositor.
+	unset XDG_ACTIVATION_TOKEN DESKTOP_STARTUP_ID DISPLAY WAYLAND_DISPLAY \
+		XDG_SESSION_PATH
 
 	# Session helpers such as niri-session re-exec a login shell.  Mark the
 	# environment so shell startup hooks do not launch the picker again.
@@ -424,11 +424,14 @@ prepare_env() {
 
 	# Prefer the logind session that owns this tty.  The environment can
 	# contain an id from an earlier login (or from the user manager), and
-	# Plasma/KWin will try to activate that stale session.
+	# Plasma/KWin will try to activate that stale session.  Drop the
+	# inherited id before the lookup, so a failed lookup cannot leave a
+	# stale value behind.
 	tty_name=$(tty 2>/dev/null | sed 's|^/dev/||')
 	case "$tty_name" in
 		tty[0-9]*)
 			if command -v loginctl >/dev/null 2>&1; then
+				unset XDG_SESSION_ID
 				session_id=$(loginctl list-sessions --no-legend 2>/dev/null |
 					awk -v tty="$tty_name" '{
 						for (i = 1; i <= NF; i++)
@@ -497,6 +500,7 @@ sync_user_manager() {
 
 	systemctl --user unset-environment \
 		WAYLAND_DISPLAY DISPLAY XDG_ACTIVATION_TOKEN DESKTOP_STARTUP_ID \
+		XDG_SESSION_ID XDG_SESSION_PATH \
 		SWAYSOCK NIRI_SOCKET HYPRLAND_INSTANCE_SIGNATURE \
 		2>/dev/null || true
 
@@ -541,6 +545,9 @@ launch_session() {
 	fi
 
 	printf '\n  %s exited with status %s.\n' "$SEL_NAME" "$status" >&2
+	if [ "$status" -eq 127 ]; then
+		printf '  Hint: the session command was not found in its stratum.\n' >&2
+	fi
 	if [ -n "$SESSION_LOG" ]; then
 		printf '  Log: %s\n\n' "$SESSION_LOG" >&2
 		tail -n 40 "$SESSION_LOG" 2>/dev/null | sed 's/^/  /' >&2
@@ -569,6 +576,7 @@ dry_run() {
 	printf 'XDG_CURRENT_DESKTOP=%s\n' "$XDG_CURRENT_DESKTOP"
 	printf 'DESKTOP_SESSION=%s\n' "$DESKTOP_SESSION"
 	printf 'XDG_SESSION_ID=%s\n' "${XDG_SESSION_ID:-}"
+	printf 'XDG_SESSION_PATH=%s\n' "${XDG_SESSION_PATH:-}"
 	printf 'XDG_SEAT=%s\n' "${XDG_SEAT:-}"
 	printf 'XDG_VTNR=%s\n' "${XDG_VTNR:-}"
 	printf 'STRATPICK_ACTIVE=%s\n' "${STRATPICK_ACTIVE:-}"

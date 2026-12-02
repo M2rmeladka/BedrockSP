@@ -137,6 +137,10 @@ SESSION_PICKER_INIT_STRATUM=arch SESSION_PICKER_LOG=none stratpick --dry-run 3
 
 # Full test (shows menu, doesn't launch)
 SESSION_PICKER_LOG=none stratpick --test
+
+# Attribute a custom session directory to a stratum (test hook)
+SESSION_PICKER_SESSION_STRATUM=arch SESSION_PICKER_DIRS="wayland|/path" \
+    stratpick --list
 ```
 
 ## Comparison
