@@ -62,13 +62,13 @@ init_log() {
 	LOG_DIR=${LOG%/*}
 	[ "$LOG_DIR" = "$LOG" ] && LOG_DIR=.
 
-	if ! mkdir -p "$LOG_DIR" 2>/dev/null || ! : >>"$LOG" 2>/dev/null; then
-		# A login shell normally has a writable HOME.  Keep diagnostics
-		# available even when it does not.
-		LOG="/tmp/session-picker-$(id -u 2>/dev/null || echo 0).log"
-		LOG_DIR=/tmp
-		: >>"$LOG" 2>/dev/null || { LOG=; LOG_DIR=; }
-	fi
+if ! mkdir -p "$LOG_DIR" 2>/dev/null; then
+	log "Cannot create log directory '$LOG_DIR'"
+	LOG_DIR=/tmp
+fi
+chmod 700 "$LOG_DIR" 2>/dev/null
+: >>"$LOG" 2>/dev/null || { LOG=; LOG_DIR=; }
+chmod 600 "$LOG" 2>/dev/null
 }
 
 init_log
@@ -556,8 +556,15 @@ launch_session() {
 	fi
 
 	if [ "$pause_on_failure" != 1 ] && [ -t 0 ]; then
-		printf '\n  Press Enter to return to the menu...' >&2
-		IFS= read -r _ || true
+		# Read with Ctrl+D handling (fall back to menu)
+		printf '\n  Press Enter to return to the menu, or Ctrl+C to exit...' >&2
+		IFS= read -r _ 2>/dev/null || true
+	fi
+	# If no sessions were available, fall back to shell
+	if [ -z "${LIST:-}" ] || [ ! -s "$LIST" ]; then
+		log "No sessions available, falling back to shell"
+		stty sane 2>/dev/null
+		return 0
 	fi
 	return "$status"
 }

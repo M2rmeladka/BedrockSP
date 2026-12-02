@@ -12,8 +12,8 @@ all:
 	@echo "stratpick - TTY session picker"
 	@echo "Targets:"
 	@echo "  make install        Install picker only (no autologin)"
-	@echo "  make install-bedrock  Install with Bedrock adapter + autologin for \$USER"
-	@echo "  make install-nvidia   Install with Bedrock + NVIDIA compat (requires \$USER)"
+	@echo "  make install-bedrock  Install with Bedrock adapter + autologin for \$SUDO_USER"
+	@echo "  make install-nvidia   Install with Bedrock + NVIDIA compat (requires \$SUDO_USER)"
 	@echo "  make uninstall        Remove all installed files"
 	@echo "  make test             Run shellcheck and basic tests"
 	@echo "  make lint             Run shellcheck on all scripts"
@@ -23,10 +23,10 @@ install:
 	@./install.sh --prefix $(PREFIX)
 
 install-bedrock:
-	@./install.sh --prefix $(PREFIX) --user $(USER) --bedrock
+	@./install.sh --prefix $(PREFIX) --user \"$(SUDO_USER)\" --bedrock
 
 install-nvidia:
-	@./install.sh --prefix $(PREFIX) --user $(USER) --bedrock --nvidia
+	@./install.sh --prefix $(PREFIX) --user \"$(SUDO_USER)\" --bedrock --nvidia
 
 uninstall:
 	@./uninstall.sh --prefix $(PREFIX)

@@ -1,0 +1,26 @@
+name: stratpick CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      
+      - name: Set up shellcheck
+        uses: actions/setup-shell@v1
+        with:
+          shellcheck-version: '0.8.0'
+      
+      - name: Run shellcheck
+        run: shellcheck -s sh src/stratpick/stratpick test/run_tests.sh
+      
+      - name: Run tests
+        run: |
+          chmod +x test/run_tests.sh
+          ./test/run_tests.sh

@@ -68,11 +68,19 @@ run rm -f "$SYSTEMD_DIR/bedrock-nvidia-compat.timer"
 run rm -f "$SYSTEMD_DIR/multi-user.target.wants/bedrock-nvidia-compat.service"
 run rm -f "$SYSTEMD_DIR/timers.target.wants/bedrock-nvidia-compat.timer"
 
-# Remove NVIDIA compat farm if empty
+# Remove NVIDIA compat farm
+# Check both possible locations and remove empty directories
 if [ "$DRY_RUN" = 0 ]; then
+    # Bedrock-specific path
     if [ -d /bedrock/share/session-picker/nvidia-compat ]; then
         if [ -z "$(ls -A /bedrock/share/session-picker/nvidia-compat 2>/dev/null)" ]; then
             rmdir /bedrock/share/session-picker/nvidia-compat 2>/dev/null || true
+        fi
+    fi
+    # Prefix path
+    if [ -d "$SHAREDIR/nvidia-compat" ]; then
+        if [ -z "$(ls -A "$SHAREDIR/nvidia-compat" 2>/dev/null)" ]; then
+            rmdir "$SHAREDIR/nvidia-compat" 2>/dev/null || true
         fi
     fi
 else

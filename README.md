@@ -13,7 +13,7 @@ It replaces a display manager by running from a tty1 autologin shell, presenting
 - Sets up a clean Wayland/NVIDIA environment per session
 - Synchronizes the systemd user-manager session identity before launch (needed by Plasma/KWin and Niri)
 - Avoids the `niri-session` login-shell re-exec loop with `STRATPICK_ACTIVE`
-- Logs picker decisions and session output to `~/.local/state/session-picker/`
+- Logs picker decisions and session output to `~/.local/state/stratpicker/`
 - Provides `--list`, `--test`, `--dry-run` for scripting and debugging
 
 ## What it doesn't do
@@ -93,7 +93,9 @@ Environment variables:
 |---|---|
 | `SESSION_PICKER_LOG=path` | Log file (default: `~/.local/state/stratpick/picker.log`) |
 | `SESSION_PICKER_LOG=none` | Disable all logging |
-| `SESSION_PICKER_DIRS` | Custom session dirs: `wayland\|/path\|x11\|/path...` |
+| `SESSION_PICKER_DIRS` | Custom session dirs: `wayland\|/path\|x11\|/path...`  (deprecated format) |
+| `STRATPICK_DIRS_WAYLAND` | Space-separated wayland session dirs (preferred new format) |
+| `STRATPICK_DIRS_X11` | Space-separated x11 session dirs (preferred new format) |
 | `SESSION_PICKER_CHOICE=N` | Answer for `--dry-run`/autorun |
 | `SESSION_PICKER_AUTORUN=1` | Launch `CHOICE` without prompting |
 | `SESSION_PICKER_NO_PAUSE=1` | Don't wait for Enter after failed session |
@@ -104,7 +106,7 @@ Bedrock shares one NVIDIA kernel module across strata, but each stratum may ship
 
 ```bash
 # After a kernel or driver update
-sudo /usr/local/lib/stratpick/nvidia-compat/refresh-nvidia-compat
+sudo /usr/local/share/stratpick/nvidia-compat/refresh-nvidia-compat
 ```
 
 Install the service/timer for automatic refresh:
@@ -118,7 +120,7 @@ sudo systemctl enable --now bedrock-nvidia-compat.timer
 ## Session log location
 
 ```
-~/.local/state/session-picker/
+~/.local/state/stratpicker/
 ├── picker.log              # picker decisions
 ├── session-<stamp>-<id>.log # per-session output
 └── last-session.log        # symlink to most recent session log
@@ -151,8 +153,8 @@ SESSION_PICKER_SESSION_STRATUM=arch SESSION_PICKER_DIRS="wayland|/path" \
 | No X server | ✓ | ✓ | ✗ | ✗ |
 | No daemon | ✓ | ✗ (greeter) | ✗ | ✗ |
 | Wayland | ✓ | ✓ | ✓ | ✓ |
-| Xorg support | ✗ (planned) | ✓ | ✓ | ✓ |
-| Tiny (~600 lines) | ✓ | medium | large | small |
+| Xorg support | ✓ | ✓ | ✓ | ✓ |
+| Tiny ≤600 lines | ✓ | medium | large | small |
 | Autologin required | ✓ | optional | optional | optional |
 
 For a typical single-distro system, **greetd + tuigreet** is usually a better choice. stratpick exists for Bedrock multi-stratum setups and minimal TTY-only machines.
