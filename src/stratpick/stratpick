@@ -10,7 +10,7 @@
 
 set -u
 
-STRATPICK_VERSION=0.1.5
+STRATPICK_VERSION=0.1.6
 
 INIT_STRATUM=$(basename "$(readlink -f /bedrock/run/init-alias 2>/dev/null)" 2>/dev/null)
 # Test hook: simulate a different booted stratum without changing init-alias.
@@ -84,7 +84,7 @@ Configuration:
 Environment:
   STRATPICK_LOG=path        picker log (default: ~/.local/state/stratpicker/picker.log)
   STRATPICK_LOG=none        disable picker and session logging
-  STRATPICK_DIRS            custom dirs: "wayland|/path|x11|/path" or one pair per line
+  STRATPICK_DIRS            custom dirs: "type|path" or "type|path|stratum", one per line
   STRATPICK_DIRS_WAYLAND    space-separated Wayland session directories
   STRATPICK_DIRS_X11        space-separated X11 session directories
   STRATPICK_CHOICE=N        answer for tests / autorun
@@ -363,7 +363,12 @@ load_last_choice() {
 	LAST_ID=$(head -n 1 "$STATE_DIR/last-choice" 2>/dev/null)
 	[ -n "$LAST_ID" ] || return 0
 	[ -s "${LIST:-}" ] || return 0
-	LAST_NUM=$(awk -F '\t' -v id="$LAST_ID" '$7 == id { print $1; exit }' "$LIST")
+	# Accept exact matches and legacy ids without the stratum prefix.
+	LAST_NUM=$(awk -F '\t' -v id="$LAST_ID" '
+		$7 == id { exact = $1; exit }
+		!first && ($7 == id || index($7, ":" id) == length($7) - length(id)) { first = $1 }
+		END { print (exact ? exact : first) }
+	' "$LIST")
 }
 
 # ---------------------------------------------------------------------------
@@ -595,8 +600,17 @@ prefix_exec() {
 
 collect_dirs() {
 	if [ -n "${STRATPICK_DIRS:-}" ]; then
-		printf '%s\n' "$STRATPICK_DIRS" |
-			awk -F'|' '{ for (i = 1; i + 1 <= NF; i += 2) print $i "|" $(i + 1) }'
+		printf '%s\n' "$STRATPICK_DIRS" | awk -F'|' '{
+			if (NF % 2 == 0) {
+				for (i = 1; i + 1 <= NF; i += 2) print $i "|" $(i + 1)
+				next
+			}
+			if (NF % 3 == 0) {
+				for (i = 1; i + 2 <= NF; i += 3) print $i "|" $(i + 1) "|" $(i + 2)
+				next
+			}
+			for (i = 1; i + 1 <= NF; i += 2) print $i "|" $(i + 1)
+		}'
 		return
 	fi
 
@@ -655,7 +669,7 @@ build_list() {
 	: >"$SEEN_BASE"
 	: >"$SEEN_NAME"
 
-	collect_dirs | while IFS='|' read -r type dir; do
+	collect_dirs | while IFS='|' read -r type dir dir_stratum; do
 		[ -n "$dir" ] || continue
 		[ -d "$dir" ] || continue
 		# The picker inherits the getty login session and does not start an
@@ -667,7 +681,6 @@ build_list() {
 			[ -f "$f" ] || continue
 			base=${f##*/}
 
-			grep -Fxq "$base" "$SEEN_BASE" && continue
 			is_true "$(desktop_field "$f" Hidden)" && continue
 			is_true "$(desktop_field "$f" NoDisplay)" && continue
 
@@ -693,6 +706,15 @@ build_list() {
 					;;
 			esac
 
+			# STRATPICK_DIRS can optionally name a stratum for custom dirs.
+			[ -n "${dir_stratum:-}" ] && stratum=$dir_stratum
+
+			# Deduplicate by stratum+base so the same session from different
+			# strata remains available (Bedrock installs the same DE in many
+			# strata).  Identical stratum+base is a true duplicate.
+			seen_key="$stratum|$base"
+			grep -Fxq "$seen_key" "$SEEN_BASE" && continue
+
 			if [ -n "$try" ] && ! try_ok "$stratum" "$try"; then
 				continue
 			fi
@@ -700,9 +722,14 @@ build_list() {
 			name=$(desktop_field "$f" Name)
 			[ -n "$name" ] || name=${base%.desktop}
 
-			# Two different files with the same display name make the menu
-			# ambiguous; keep the first (init stratum wins by ordering).
-			grep -Fxq "$name" "$SEEN_NAME" && continue
+			# Disambiguate display names that collide across strata.  A
+			# collision inside the same stratum keeps the first entry.
+			if grep -Fxq "$name" "$SEEN_NAME"; then
+				if [ -n "$stratum" ]; then
+					name="$name ($stratum)"
+				fi
+				grep -Fxq "$name" "$SEEN_NAME" && continue
+			fi
 
 			desk=$(desktop_field "$f" DesktopNames)
 			desk=$(printf '%s' "$desk" | tr ';' ':' | sed 's/:$//')
@@ -711,10 +738,13 @@ build_list() {
 			exec_line=$(adjust_exec "$type" "$exec_line")
 			exec_line=$(prefix_exec "$stratum" "$exec_line")
 
-			printf '%s\n' "$base" >>"$SEEN_BASE"
+			id=${base%.desktop}
+			[ -n "$stratum" ] && id="$stratum:$id"
+
+			printf '%s\n' "$seen_key" >>"$SEEN_BASE"
 			printf '%s\n' "$name" >>"$SEEN_NAME"
 			printf '0\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-				"$type" "$stratum" "$name" "$exec_line" "$desk" "${base%.desktop}" \
+				"$type" "$stratum" "$name" "$exec_line" "$desk" "$id" \
 				>>"$LIST"
 		done
 	done

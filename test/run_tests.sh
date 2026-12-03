@@ -277,7 +277,7 @@ out=$(run_picker_env "wayland|$FIXTURES/empty")
 assert_contains "$out" "No Wayland sessions found" "interactive empty list prints a message"
 
 echo ""
-echo "Test 19: duplicate base names and duplicate display names"
+echo "Test 19: duplicate handling and cross-stratum sessions"
 mkdir -p "$FIXTURES/dups-a" "$FIXTURES/dups-b"
 printf '%s\n' '[Desktop Entry]' 'Name=Duplicate One' 'Exec=/bin/true' 'Type=Application' \
     >"$FIXTURES/dups-a/same.desktop"
@@ -288,10 +288,36 @@ printf '%s\n' '[Desktop Entry]' 'Name=Same Display' 'Exec=/bin/true' 'Type=Appli
 printf '%s\n' '[Desktop Entry]' 'Name=Same Display' 'Exec=/bin/true' 'Type=Application' \
     >"$FIXTURES/dups-b/two.desktop"
 out=$(run_picker_env "wayland|$FIXTURES/dups-a|wayland|$FIXTURES/dups-b" --list)
-assert_contains "$out" "Duplicate One" "first duplicate basename wins"
-assert_not_contains "$out" "Duplicate Two" "second duplicate basename is skipped"
+assert_contains "$out" "Duplicate One" "first duplicate basename in the same stratum wins"
+assert_not_contains "$out" "Duplicate Two" "second duplicate basename in the same stratum is skipped"
 count=$(printf '%s\n' "$out" | grep -c 'Same Display' || true)
-assert_eq "$count" "1" "duplicate display names appear once"
+assert_eq "$count" "2" "same-stratum duplicate display names are disambiguated"
+
+# Same session base name in different strata must both be visible; this is
+# the Bedrock case where Sway is installed in debian, arch, fedora, etc.
+mkdir -p "$FIXTURES/cross-debian" "$FIXTURES/cross-arch"
+printf '%s\n' '[Desktop Entry]' 'Name=Sway' 'Exec=sway' 'DesktopNames=sway' 'Type=Application' \
+    >"$FIXTURES/cross-debian/sway.desktop"
+printf '%s\n' '[Desktop Entry]' 'Name=Sway' 'Exec=sway' 'DesktopNames=sway' 'Type=Application' \
+    >"$FIXTURES/cross-arch/sway.desktop"
+cross_dirs="wayland|$FIXTURES/cross-debian|debian
+wayland|$FIXTURES/cross-arch|arch"
+out=$(run_picker_env "$cross_dirs" --list)
+assert_contains "$out" "debian:sway" "debian sway id is present"
+assert_contains "$out" "arch:sway" "arch sway id is present"
+assert_contains "$out" "$(printf '\tdebian\tSway\t')" "debian sway keeps its name"
+assert_contains "$out" "$(printf '\tarch\tSway (arch)\t')" "arch sway is disambiguated"
+# Old last-choice files stored ids without the stratum prefix.
+old_choice=$(printf '%s\n' "$out" | awk -F '\t' '$7=="debian:sway" { print $1; exit }')
+mkdir -p "$TEST_STATE/stratpicker"
+printf 'sway\n' >"$TEST_STATE/stratpicker/last-choice"
+out=$(env \
+    HOME="$TEST_HOME" XDG_CONFIG_HOME="$TEST_HOME/.config" XDG_STATE_HOME="$TEST_STATE" \
+    STRATPICK_NVIDIA_VERSION_FILE="$NVIDIA_FILE" STRATPICK_LOG=none \
+    STRATPICK_DIRS="$cross_dirs" \
+    "$PICKER" --test 2>&1 || true)
+assert_contains "$out" "last choice: sway (entry $old_choice)" \
+    "legacy last-choice id resolves to a cross-stratum session"
 
 echo ""
 echo "Test 20: --version matches VERSION"
@@ -347,7 +373,7 @@ env \
     STRATPICK_DIRS="wayland|$FIXTURES/wayland-sessions" \
     STRATPICK_AUTORUN=1 STRATPICK_CHOICE="$bad_idx" STRATPICK_NO_PAUSE=1 \
     "$PICKER" >/dev/null 2>&1 || true
-found=$(find "$FIXTURES/logs" -name 'session-*-bad_id-*.log' -type f | head -n 1)
+found=$(find "$FIXTURES/logs" -name 'session-*bad_id*.log' -type f | head -n 1)
 [ -n "$found" ] && sanitised=yes || sanitised=no
 assert_eq "$sanitised" "yes" "session log filename contains a sanitised id"
 

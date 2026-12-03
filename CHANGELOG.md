@@ -4,6 +4,27 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+## [0.1.6] - 2026-12-03
+
+### Fixed
+
+- Sessions with the same `.desktop` base name installed in different strata
+  are no longer hidden. The picker now shows each stratum's session and
+  disambiguates colliding display names as `Name (stratum)`, so a Bedrock
+  system with Sway/Niri/Plasma installed in multiple distros can launch any of
+  them.
+- `STRATPICK_DIRS` accepts an optional third field, `type|path|stratum`, for
+  custom directories that should be attributed to a specific stratum.
+- Legacy `last-choice` files that stored ids without the stratum prefix still
+  resolve to the matching cross-stratum session.
+
+### Changed
+
+- Session ids now include the stratum prefix when known (`debian:sway`),
+  while remaining backward-compatible with old last-choice values.
+- Test suite covers cross-stratum discovery and legacy last-choice resolution
+  (110 assertions).
+
 ## [0.1.5] - 2026-12-03
 
 ### Added

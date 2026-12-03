@@ -219,7 +219,7 @@ lines and invalid numeric or policy values are reported by `--test` and
 |---|---|
 | `STRATPICK_LOG=path` | Picker log (default: `~/.local/state/stratpicker/picker.log`) |
 | `STRATPICK_LOG=none` | Disable all logging |
-| `STRATPICK_DIRS` | Custom dirs: `wayland\|/path\|x11\|/path`, or one pair per line |
+| `STRATPICK_DIRS` | Custom dirs: `type\|path` or `type\|path\|stratum`, one entry per line |
 | `STRATPICK_DIRS_WAYLAND` | Space-separated Wayland session directories |
 | `STRATPICK_DIRS_X11` | Space-separated X11 session directories |
 | `STRATPICK_CHOICE=N` | Answer for `--dry-run`/autorun |
@@ -307,6 +307,8 @@ STRATPICK_SESSION_STRATUM=arch STRATPICK_DIRS="wayland|/path" \
   hidden by design.
 - Check `Hidden=true`, `NoDisplay=true`, an empty `Exec=`, or a `TryExec=`
   that does not exist inside the session's stratum.
+- If the same desktop is installed in multiple strata, the picker lists each
+  variant as `Name (stratum)` with ids such as `fedora:sway`.
 - Run `stratpicker --test` and inspect the init stratum and log path.
 - Run `stratpicker --list` and check the `stratum` column.
 - Run `stratpicker --doctor` to check discovery, config and logind in one pass.
