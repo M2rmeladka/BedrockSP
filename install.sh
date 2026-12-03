@@ -11,6 +11,7 @@ set -eu
 
 SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 # shellcheck source=scripts/lib/common.sh
+# shellcheck disable=SC1091
 . "$SCRIPT_DIR/scripts/lib/common.sh"
 
 PREFIX=${PREFIX:-/usr/local}
@@ -25,8 +26,8 @@ USERNAME=${STRATPICK_USER:-${SUDO_USER:-}}
 INSTALL_BEDROCK=0
 INSTALL_NVIDIA=0
 DRY_RUN=0
-ASSUME_YES=0
 VERBOSE=${VERBOSE:-0}
+export DRY_RUN
 
 usage() {
 	cat <<EOF
@@ -64,7 +65,23 @@ install_file() {
 	mode=$1
 	src=$2
 	dst=$3
-	run install -m "$mode" "$src" "$(dest "$dst")"
+	destpath=$(dest "$dst")
+	# Remove an existing file or symlink first: install(1) would otherwise
+	# follow a symlink and can create a self-referential loop.
+	run rm -f "$destpath"
+	run install -m "$mode" "$src" "$destpath"
+}
+
+# Create a symlink, but do not fail when the existing link already points at
+# the requested target (GNU ln treats that as "same file").
+link_to() {
+	target=$1
+	link=$2
+	if [ -L "$link" ] && [ "$(readlink "$link" 2>/dev/null)" = "$target" ]; then
+		return 0
+	fi
+	run rm -f "$link"
+	run ln -s "$target" "$link"
 }
 
 while [ $# -gt 0 ]; do
@@ -99,7 +116,7 @@ while [ $# -gt 0 ]; do
 			shift
 			;;
 		--yes|-y)
-			ASSUME_YES=1
+			# Accepted for symmetry with uninstall.sh; install has no prompts.
 			shift
 			;;
 		-h|--help)
@@ -151,7 +168,7 @@ log ""
 log "Installing picker"
 install_dir "$BINDIR"
 install_file 755 "$SCRIPT_DIR/src/stratpick/stratpick" "$BINDIR/stratpicker"
-run ln -sfn stratpicker "$(dest "$BINDIR")/stratpick"
+link_to stratpicker "$(dest "$BINDIR")/stratpick"
 install_dir "$SHAREDIR"
 install_file 644 "$SCRIPT_DIR/VERSION" "$SHAREDIR/VERSION"
 install_file 644 "$SCRIPT_DIR/README.md" "$SHAREDIR/README.md"
@@ -164,7 +181,7 @@ if [ "$INSTALL_BEDROCK" = 1 ]; then
 	log "Installing Bedrock integration to $BEDROCK_SHARE"
 	install_dir "$BEDROCK_SHARE"
 	install_file 755 "$SCRIPT_DIR/src/stratpick/stratpick" "$BEDROCK_SHARE/session-picker"
-	run ln -sfn session-picker "$(dest "$BEDROCK_SHARE")/stratpicker"
+	link_to session-picker "$(dest "$BEDROCK_SHARE")/stratpicker"
 	install_file 644 "$SCRIPT_DIR/VERSION" "$BEDROCK_SHARE/VERSION"
 	install_file 644 "$SCRIPT_DIR/README.md" "$BEDROCK_SHARE/README.md"
 	install_file 644 "$SCRIPT_DIR/LICENSE" "$BEDROCK_SHARE/LICENSE"
@@ -193,15 +210,23 @@ if [ -n "$USERNAME" ]; then
 
 	if [ "$INSTALL_BEDROCK" = 1 ]; then
 		install_dir "$BEDROCK_SHARE/getty@tty1.service.d"
-		run install -m 644 "$tmp" \
-			"$(dest "$BEDROCK_SHARE/getty@tty1.service.d/autologin.conf")"
+		autologin_target=$(dest "$BEDROCK_SHARE/getty@tty1.service.d/autologin.conf")
+		run rm -f "$autologin_target"
+		run install -m 644 "$tmp" "$autologin_target"
 	fi
+	getty_dir=$(dest "$GETTY_DROPIN")
 	install_dir "$GETTY_DROPIN"
-	if [ "$DESTDIR" = "" ] && [ "$INSTALL_BEDROCK" = 1 ]; then
-		run ln -sfn "$BEDROCK_SHARE/getty@tty1.service.d/autologin.conf" \
-			"$(dest "$GETTY_DROPIN/autologin.conf")"
+	if [ "$DESTDIR" = "" ] && [ "$INSTALL_BEDROCK" = 1 ] && [ ! -L "$getty_dir" ]; then
+		# No directory-level symlink: point the individual drop-in at the
+		# shared file so brl apply can propagate it.
+		link_to "$BEDROCK_SHARE/getty@tty1.service.d/autologin.conf" \
+			"$getty_dir/autologin.conf"
+	elif [ "$DESTDIR" != "" ] || [ "$INSTALL_BEDROCK" != 1 ]; then
+		autologin_link=$(dest "$GETTY_DROPIN/autologin.conf")
+		run rm -f "$autologin_link"
+		run install -m 644 "$tmp" "$autologin_link"
 	else
-		run install -m 644 "$tmp" "$(dest "$GETTY_DROPIN/autologin.conf")"
+		log "getty drop-in directory is already a symlink; using shared file"
 	fi
 	rm -f "$tmp"
 fi
@@ -218,9 +243,9 @@ if [ "$INSTALL_BEDROCK" = 1 ] && [ "$INSTALL_NVIDIA" = 1 ]; then
 
 	if [ "$DESTDIR" = "" ]; then
 		install_dir "$SYSTEMD_DIR"
-		run ln -sfn "$BEDROCK_SHARE/bedrock-nvidia-compat.service" \
+		link_to "$BEDROCK_SHARE/bedrock-nvidia-compat.service" \
 			"$SYSTEMD_DIR/bedrock-nvidia-compat.service"
-		run ln -sfn "$BEDROCK_SHARE/bedrock-nvidia-compat.timer" \
+		link_to "$BEDROCK_SHARE/bedrock-nvidia-compat.timer" \
 			"$SYSTEMD_DIR/bedrock-nvidia-compat.timer"
 		if have systemctl; then
 			run systemctl daemon-reload

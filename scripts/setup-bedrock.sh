@@ -11,6 +11,7 @@ set -eu
 SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 ROOT_DIR=$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)
 # shellcheck source=scripts/lib/common.sh
+# shellcheck disable=SC1091
 . "$SCRIPT_DIR/lib/common.sh"
 
 BEDROCK_SHARE=${BEDROCK_SHARE:-/bedrock/share/session-picker}
