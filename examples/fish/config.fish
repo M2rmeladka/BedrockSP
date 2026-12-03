@@ -5,6 +5,6 @@
 # niri-session re-execs a login shell to import the user environment.
 if status is-login; and test -z "$WAYLAND_DISPLAY"; and test -z "$DISPLAY"; and test -z "$STRATPICK_ACTIVE"
     if test "$XDG_VTNR" = 1
-        /usr/local/bin/stratpick
+        /usr/local/bin/stratpicker
     end
 end

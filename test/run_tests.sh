@@ -3,19 +3,15 @@
 
 set -eu
 
-SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
-PROJECT_ROOT=$(cd "$SCRIPT_DIR/.." && pwd)
+SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+PROJECT_ROOT=$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)
 PICKER=$PROJECT_ROOT/src/stratpick/stratpick
 FIXTURES=${TMPDIR:-/tmp}/stratpick-test
-
-# Support under-test NVIDIA version file (for hermetic testing without /proc)
-if [ -n "${STRATPICK_NVIDIA_VERSION_FILE:-}" ] && [ -f "${STRATPICK_NVIDIA_VERSION_FILE}" ]; then
-    # shellcheck source=/dev/null
-    . "${STRATPICK_NVIDIA_VERSION_FILE}"
-fi
+TEST_HOME=$FIXTURES/home
+TEST_STATE=$FIXTURES/state
 
 rm -rf "$FIXTURES"
-mkdir -p "$FIXTURES"
+mkdir -p "$FIXTURES" "$TEST_HOME/.config" "$TEST_STATE"
 cp -R "$SCRIPT_DIR/fixtures/." "$FIXTURES/"
 
 # Prepend fake bin directory so tests work without Bedrock strata installed.
@@ -24,7 +20,15 @@ export PATH="$FIXTURES/fakebin:$PATH"
 
 # The fixtures live outside /bedrock/strata, so tell the picker which stratum
 # they represent.  This keeps the expected exec prefix stable across boots.
-export SESSION_PICKER_SESSION_STRATUM=arch
+export STRATPICK_SESSION_STRATUM=arch
+
+# Hermetic NVIDIA detection: the picker reads this file instead of /proc.
+NVIDIA_FILE=$FIXTURES/nvidia-version
+cat >"$NVIDIA_FILE" <<'EOF'
+NVRM version: NVIDIA UNIX Open Kernel Module for x86_64  550.54.14  Release Build
+GCC version:  gcc version 14.2.0
+EOF
+export STRATPICK_NVIDIA_VERSION_FILE="$NVIDIA_FILE"
 
 PASS=0
 FAIL=0
@@ -70,16 +74,31 @@ assert_not_contains() {
     esac
 }
 
+# Run the picker with isolated state/config and optional session directories.
+run_picker_env() {
+    dirs=$1
+    shift
+    env \
+        HOME="$TEST_HOME" \
+        XDG_CONFIG_HOME="$TEST_HOME/.config" \
+        XDG_STATE_HOME="$TEST_STATE" \
+        STRATPICK_NVIDIA_VERSION_FILE="$NVIDIA_FILE" \
+        STRATPICK_SESSION_STRATUM=arch \
+        STRATPICK_LOG=none \
+        STRATPICK_DIRS="$dirs" \
+        "$PICKER" "$@" 2>&1 || true
+}
+
 run_picker() {
-    SESSION_PICKER_LOG=none SESSION_PICKER_DIRS="wayland|$FIXTURES/wayland-sessions" "$PICKER" "$@" 2>&1 || true
+    run_picker_env "wayland|$FIXTURES/wayland-sessions" "$@"
 }
 
 run_picker_x11() {
-    SESSION_PICKER_LOG=none SESSION_PICKER_DIRS="x11|$FIXTURES/xsessions" "$PICKER" "$@" 2>&1 || true
+    run_picker_env "x11|$FIXTURES/xsessions" "$@"
 }
 
 run_picker_broken() {
-    SESSION_PICKER_LOG=none SESSION_PICKER_DIRS="wayland|$FIXTURES/broken" "$PICKER" "$@" 2>&1 || true
+    run_picker_env "wayland|$FIXTURES/broken" "$@"
 }
 
 picker_index() {
@@ -94,8 +113,6 @@ assert_contains "$out" "Quoted" "quoted appears"
 assert_not_contains "$out" "Hidden" "hidden filtered"
 assert_not_contains "$out" "NoDisplay" "nodisplay filtered"
 assert_not_contains "$out" "Missing TryExec" "missing TryExec filtered"
-# Plasma is listed when the host has startplasma-wayland installed; the
-# remaining tests therefore resolve entries by name instead of by position.
 
 echo ""
 echo "Test 2: X11 sessions are hidden"
@@ -120,7 +137,7 @@ assert_contains "$out" "sway --unsupported-gpu" "dry-run adds --unsupported-gpu 
 assert_contains "$out" "XDG_SESSION_TYPE=wayland" "dry-run shows XDG_SESSION_TYPE"
 assert_contains "$out" "GBM_BACKEND=nvidia-drm" "dry-run shows NVIDIA env"
 assert_contains "$out" "WLR_NO_HARDWARE_CURSORS=1" "dry-run shows WLR env"
-# Exec includes strat prefix because fixtures visible in Arch stratum
+assert_contains "$out" "NVIDIA_VERSION=550.54.14" "dry-run parses three-part NVIDIA version"
 assert_contains "$out" "exec=/bedrock/bin/strat arch sway --unsupported-gpu" "dry-run shows full exec with strat prefix"
 
 echo ""
@@ -143,11 +160,12 @@ assert_contains "$out" "Bedrock Linux session picker" "test shows header"
 assert_contains "$out" "Sway" "test shows sway"
 assert_contains "$out" "X11 sessions: hidden" "test shows X11 hidden note"
 assert_contains "$out" "init stratum:" "test shows init stratum"
-assert_contains "$out" "NVIDIA module:" "test shows NVIDIA module info"
+assert_contains "$out" "NVIDIA module: 550.54.14" "test shows NVIDIA module info"
+assert_contains "$out" "NVIDIA policy: auto" "test shows NVIDIA policy"
 
 echo ""
 echo "Test 8: Invalid choice handling"
-out=$(run_picker --dry-run 99 2>&1) || true
+out=$(run_picker --dry-run 99)
 assert_contains "$out" "Invalid choice" "invalid choice gives error"
 
 echo ""
@@ -161,15 +179,180 @@ out=$("$PICKER" --help 2>&1)
 assert_contains "$out" "Usage:" "help shows usage"
 assert_contains "$out" "--list" "help shows --list"
 assert_contains "$out" "--test" "help shows --test"
+assert_contains "$out" "--version" "help shows --version"
 
 echo ""
 echo "Test 11: Sway gets --unsupported-gpu only once"
 out=$(run_picker --dry-run "$sway_idx")
-count=$(echo "$out" | grep -c 'unsupported-gpu' || true)
+count=$(printf '%s\n' "$out" | grep -c 'unsupported-gpu' || true)
 assert_eq "$count" "1" "unsupported-gpu appears exactly once"
 
 echo ""
-echo "Test 12: logind session lookup uses the tty column"
+echo "Test 12: NVIDIA policy can be disabled"
+out=$(env STRATPICK_NVIDIA=off HOME="$TEST_HOME" XDG_CONFIG_HOME="$TEST_HOME/.config" \
+    XDG_STATE_HOME="$TEST_STATE" STRATPICK_NVIDIA_VERSION_FILE="$NVIDIA_FILE" \
+    STRATPICK_LOG=none STRATPICK_DIRS="wayland|$FIXTURES/wayland-sessions" \
+    "$PICKER" --dry-run "$sway_idx" 2>&1 || true)
+assert_not_contains "$out" "unsupported-gpu" "NVIDIA=off accepted through environment"
+
+echo ""
+echo "Test 13: NVIDIA policy can be set in a config file"
+cat >"$FIXTURES/stratpick.conf" <<'EOF'
+# test configuration
+STRATPICK_NVIDIA = off
+STRATPICK_TIMEOUT = 0
+EOF
+out=$(env -u STRATPICK_NVIDIA STRATPICK_CONFIG="$FIXTURES/stratpick.conf" \
+    STRATPICK_NVIDIA_VERSION_FILE="$NVIDIA_FILE" \
+    HOME="$TEST_HOME" XDG_CONFIG_HOME="$TEST_HOME/.config" XDG_STATE_HOME="$TEST_STATE" \
+    STRATPICK_LOG=none STRATPICK_DIRS="wayland|$FIXTURES/wayland-sessions" \
+    "$PICKER" --dry-run "$sway_idx" 2>&1 || true)
+assert_not_contains "$out" "GBM_BACKEND=nvidia-drm" "config file disables NVIDIA env"
+assert_not_contains "$out" "unsupported-gpu" "config file disables Sway flag"
+
+echo ""
+echo "Test 14: no NVIDIA module means no NVIDIA environment"
+out=$(env STRATPICK_NVIDIA_VERSION_FILE="$FIXTURES/no-nvidia" STRATPICK_NVIDIA=auto \
+    HOME="$TEST_HOME" XDG_CONFIG_HOME="$TEST_HOME/.config" XDG_STATE_HOME="$TEST_STATE" \
+    STRATPICK_LOG=none STRATPICK_DIRS="wayland|$FIXTURES/wayland-sessions" \
+    "$PICKER" --dry-run "$sway_idx" 2>&1 || true)
+assert_not_contains "$out" "GBM_BACKEND=nvidia-drm" "no module disables GBM backend"
+assert_not_contains "$out" "unsupported-gpu" "no module disables Sway flag"
+
+echo ""
+echo "Test 15: Desktop Entry group scoping, %% and DesktopNames"
+mkdir -p "$FIXTURES/parsing"
+printf '%s\n' \
+    '[Desktop Action new]' \
+    'Name=Wrong Action Name' \
+    'Exec=/bin/false' \
+    '' \
+    '[Desktop Entry]' \
+    'Name=Group Scoped' \
+    'Exec=sh -c "printf %s ok"' \
+    'DesktopNames=One;Two;' \
+    'Type=Application' >"$FIXTURES/parsing/group.desktop"
+printf '%s\n' \
+    '[Desktop Action new]' \
+    'Exec=/bin/false' \
+    '' \
+    '[Desktop Entry]' \
+    'Name=Percent Escape' \
+    'Exec=sh -c "printf %%s ok"' \
+    'Type=Application' >"$FIXTURES/parsing/percent.desktop"
+out=$(run_picker_env "wayland|$FIXTURES/parsing" --list)
+assert_contains "$out" "Group Scoped" "main Desktop Entry name wins over action group"
+assert_not_contains "$out" "Wrong Action Name" "action group name is ignored"
+assert_contains "$out" "One:Two" "DesktopNames semicolons become colons"
+assert_contains "$out" "sh -c \"printf %s ok\"" "%% becomes a literal percent"
+assert_contains "$out" "Percent Escape" "percent fixture appears"
+
+echo ""
+echo "Test 16: CRLF desktop files are parsed"
+printf '[Desktop Entry]\r\nName=CRLF Session\r\nExec=/bin/true\r\nDesktopNames=crlf\r\nType=Application\r\n' \
+    >"$FIXTURES/parsing/crlf.desktop"
+out=$(run_picker_env "wayland|$FIXTURES/parsing" --list)
+assert_contains "$out" "CRLF Session" "CRLF name parsed"
+assert_not_contains "$out" 'CRLF Session\r' "CRLF is stripped from values"
+
+echo ""
+echo "Test 17: non-executable TryExec is filtered"
+printf '#!/bin/sh\n' >"$FIXTURES/not-executable"
+chmod 644 "$FIXTURES/not-executable"
+printf '%s\n' \
+    '[Desktop Entry]' \
+    'Name=Not Executable' \
+    'Exec=/bin/true' \
+    'TryExec='"$FIXTURES/not-executable" \
+    'Type=Application' >"$FIXTURES/parsing/not-executable.desktop"
+out=$(run_picker_env "wayland|$FIXTURES/parsing" --list)
+assert_not_contains "$out" "Not Executable" "non-executable TryExec filtered"
+
+echo ""
+echo "Test 18: empty session directory"
+mkdir -p "$FIXTURES/empty"
+out=$(run_picker_env "wayland|$FIXTURES/empty" --list)
+assert_eq "$out" "" "empty directory produces an empty list"
+out=$(run_picker_env "wayland|$FIXTURES/empty")
+assert_contains "$out" "No Wayland sessions found" "interactive empty list prints a message"
+
+echo ""
+echo "Test 19: duplicate base names and duplicate display names"
+mkdir -p "$FIXTURES/dups-a" "$FIXTURES/dups-b"
+printf '%s\n' '[Desktop Entry]' 'Name=Duplicate One' 'Exec=/bin/true' 'Type=Application' \
+    >"$FIXTURES/dups-a/same.desktop"
+printf '%s\n' '[Desktop Entry]' 'Name=Duplicate Two' 'Exec=/bin/true' 'Type=Application' \
+    >"$FIXTURES/dups-b/same.desktop"
+printf '%s\n' '[Desktop Entry]' 'Name=Same Display' 'Exec=/bin/true' 'Type=Application' \
+    >"$FIXTURES/dups-a/one.desktop"
+printf '%s\n' '[Desktop Entry]' 'Name=Same Display' 'Exec=/bin/true' 'Type=Application' \
+    >"$FIXTURES/dups-b/two.desktop"
+out=$(run_picker_env "wayland|$FIXTURES/dups-a|wayland|$FIXTURES/dups-b" --list)
+assert_contains "$out" "Duplicate One" "first duplicate basename wins"
+assert_not_contains "$out" "Duplicate Two" "second duplicate basename is skipped"
+count=$(printf '%s\n' "$out" | grep -c 'Same Display' || true)
+assert_eq "$count" "1" "duplicate display names appear once"
+
+echo ""
+echo "Test 20: --version matches VERSION"
+out=$("$PICKER" --version)
+expected="stratpicker $(cat "$PROJECT_ROOT/VERSION")"
+assert_eq "$out" "$expected" "version output matches VERSION file"
+
+echo ""
+echo "Test 21: legacy SESSION_PICKER_* aliases still work"
+out=$(env \
+    HOME="$TEST_HOME" XDG_CONFIG_HOME="$TEST_HOME/.config" XDG_STATE_HOME="$TEST_STATE" \
+    STRATPICK_NVIDIA_VERSION_FILE="$NVIDIA_FILE" \
+    SESSION_PICKER_SESSION_STRATUM=arch \
+    SESSION_PICKER_LOG=none \
+    SESSION_PICKER_DIRS="wayland|$FIXTURES/wayland-sessions" \
+    "$PICKER" --list 2>&1 || true)
+assert_contains "$out" "Sway" "legacy SESSION_PICKER_DIRS/LOG still work"
+
+echo ""
+echo "Test 22: Ctrl+D / EOF exits cleanly"
+out=$(printf '' | env \
+    HOME="$TEST_HOME" XDG_CONFIG_HOME="$TEST_HOME/.config" XDG_STATE_HOME="$TEST_STATE" \
+    STRATPICK_NVIDIA_VERSION_FILE="$NVIDIA_FILE" STRATPICK_LOG=none \
+    STRATPICK_SESSION_STRATUM=arch \
+    STRATPICK_DIRS="wayland|$FIXTURES/wayland-sessions" \
+    "$PICKER" 2>&1) || true
+assert_contains "$out" "Select session number" "interactive mode reached the prompt"
+
+echo ""
+echo "Test 23: log rotation"
+mkdir -p "$FIXTURES/logs"
+dd if=/dev/zero of="$FIXTURES/logs/picker.log" bs=1024 count=2 2>/dev/null
+out=$(env \
+    HOME="$TEST_HOME" XDG_CONFIG_HOME="$TEST_HOME/.config" XDG_STATE_HOME="$TEST_STATE" \
+    STRATPICK_NVIDIA_VERSION_FILE="$NVIDIA_FILE" \
+    STRATPICK_LOG="$FIXTURES/logs/picker.log" STRATPICK_LOG_MAX_KB=1 \
+    STRATPICK_SESSION_STRATUM=arch \
+    STRATPICK_DIRS="wayland|$FIXTURES/wayland-sessions" \
+    "$PICKER" --test 2>&1 || true)
+[ -f "$FIXTURES/logs/picker.log.1" ] && rotated=yes || rotated=no
+assert_eq "$rotated" "yes" "oversized picker log is rotated"
+
+echo ""
+echo "Test 24: session log id is sanitised"
+printf '%s\n' '[Desktop Entry]' 'Name=Bad Id' 'Exec=/bin/false' 'Type=Application' \
+    >"$FIXTURES/wayland-sessions/bad id.desktop"
+bad_idx=$(picker_index "Bad Id")
+env \
+    HOME="$TEST_HOME" XDG_CONFIG_HOME="$TEST_HOME/.config" XDG_STATE_HOME="$TEST_STATE" \
+    STRATPICK_NVIDIA_VERSION_FILE="$NVIDIA_FILE" \
+    STRATPICK_LOG="$FIXTURES/logs/picker.log" \
+    STRATPICK_SESSION_STRATUM=arch \
+    STRATPICK_DIRS="wayland|$FIXTURES/wayland-sessions" \
+    STRATPICK_AUTORUN=1 STRATPICK_CHOICE="$bad_idx" STRATPICK_NO_PAUSE=1 \
+    "$PICKER" >/dev/null 2>&1 || true
+found=$(find "$FIXTURES/logs" -name 'session-*-bad_id-*.log' -type f | head -n 1)
+[ -n "$found" ] && sanitised=yes || sanitised=no
+assert_eq "$sanitised" "yes" "session log filename contains a sanitised id"
+
+echo ""
+echo "Test 25: logind session lookup uses the tty column"
 mkdir -p "$FIXTURES/fakebin"
 cat >"$FIXTURES/fakebin/tty" <<'EOF'
 #!/bin/sh
@@ -181,13 +364,15 @@ printf ' 99 1000 m2 seat0 12345 user tty9 no -\n'
 EOF
 chmod +x "$FIXTURES/fakebin/tty" "$FIXTURES/fakebin/loginctl"
 out=$(env -u XDG_SESSION_ID -u XDG_VTNR PATH="$FIXTURES/fakebin:$PATH" \
-    SESSION_PICKER_LOG=none SESSION_PICKER_DIRS="wayland|$FIXTURES/wayland-sessions" \
+    HOME="$TEST_HOME" XDG_CONFIG_HOME="$TEST_HOME/.config" XDG_STATE_HOME="$TEST_STATE" \
+    STRATPICK_NVIDIA_VERSION_FILE="$NVIDIA_FILE" \
+    STRATPICK_LOG=none STRATPICK_DIRS="wayland|$FIXTURES/wayland-sessions" \
     "$PICKER" --dry-run "$niri_idx" 2>&1 || true)
 assert_contains "$out" "XDG_SESSION_ID=99" "logind lookup finds session id from tty column"
 assert_contains "$out" "XDG_VTNR=9" "tty name also provides VT number"
 
 echo ""
-echo "Test 13: stale session identity is dropped when logind has no match"
+echo "Test 26: stale session identity is dropped when logind has no match"
 mkdir -p "$FIXTURES/fakebin-nomatch"
 cat >"$FIXTURES/fakebin-nomatch/tty" <<'EOF'
 #!/bin/sh
@@ -200,14 +385,16 @@ EOF
 chmod +x "$FIXTURES/fakebin-nomatch/tty" "$FIXTURES/fakebin-nomatch/loginctl"
 out=$(env XDG_SESSION_ID=77 XDG_SESSION_PATH=/org/freedesktop/login1/session/_77 \
     XDG_VTNR=9 PATH="$FIXTURES/fakebin-nomatch:$PATH" \
-    SESSION_PICKER_LOG=none SESSION_PICKER_DIRS="wayland|$FIXTURES/wayland-sessions" \
+    HOME="$TEST_HOME" XDG_CONFIG_HOME="$TEST_HOME/.config" XDG_STATE_HOME="$TEST_STATE" \
+    STRATPICK_NVIDIA_VERSION_FILE="$NVIDIA_FILE" \
+    STRATPICK_LOG=none STRATPICK_DIRS="wayland|$FIXTURES/wayland-sessions" \
     "$PICKER" --dry-run "$niri_idx" 2>&1 || true)
 assert_not_contains "$out" "XDG_SESSION_ID=77" "stale session id is not reused"
 assert_contains "$out" "XDG_SESSION_ID=" "session id is present but empty"
 assert_not_contains "$out" "XDG_SESSION_PATH=/org" "stale session path is not reused"
 
 echo ""
-echo "Test 14: init-stratum sessions use stratum paths and keep the strat prefix"
+echo "Test 27: init-stratum sessions use stratum paths and keep the strat prefix"
 mkdir -p "$FIXTURES/arch-only"
 cat >"$FIXTURES/arch-only/arch-only.desktop" <<'EOF'
 [Desktop Entry]
@@ -217,19 +404,60 @@ TryExec=/usr/lib/plasma-dbus-run-session-if-needed
 Type=Application
 DesktopNames=arch-only
 EOF
-out=$(SESSION_PICKER_INIT_STRATUM=arch SESSION_PICKER_LOG=none \
-    SESSION_PICKER_DIRS="wayland|$FIXTURES/arch-only" \
+out=$(env STRATPICK_INIT_STRATUM=arch \
+    HOME="$TEST_HOME" XDG_CONFIG_HOME="$TEST_HOME/.config" XDG_STATE_HOME="$TEST_STATE" \
+    STRATPICK_NVIDIA_VERSION_FILE="$NVIDIA_FILE" STRATPICK_LOG=none \
+    STRATPICK_SESSION_STRATUM=arch \
+    STRATPICK_DIRS="wayland|$FIXTURES/arch-only" \
     "$PICKER" --list 2>&1 || true)
 assert_contains "$out" "Arch Only" "TryExec is checked inside the init stratum"
 
-arch_sway_idx=$(SESSION_PICKER_INIT_STRATUM=arch SESSION_PICKER_LOG=none \
-    SESSION_PICKER_DIRS="wayland|$FIXTURES/wayland-sessions" \
+arch_sway_idx=$(env STRATPICK_INIT_STRATUM=arch \
+    HOME="$TEST_HOME" XDG_CONFIG_HOME="$TEST_HOME/.config" XDG_STATE_HOME="$TEST_STATE" \
+    STRATPICK_NVIDIA_VERSION_FILE="$NVIDIA_FILE" STRATPICK_LOG=none \
+    STRATPICK_SESSION_STRATUM=arch \
+    STRATPICK_DIRS="wayland|$FIXTURES/wayland-sessions" \
     "$PICKER" --list | awk -F '\t' -v name=Sway '$4 == name { print $1; exit }')
-out=$(SESSION_PICKER_INIT_STRATUM=arch SESSION_PICKER_LOG=none \
-    SESSION_PICKER_DIRS="wayland|$FIXTURES/wayland-sessions" \
+out=$(env STRATPICK_INIT_STRATUM=arch \
+    HOME="$TEST_HOME" XDG_CONFIG_HOME="$TEST_HOME/.config" XDG_STATE_HOME="$TEST_STATE" \
+    STRATPICK_NVIDIA_VERSION_FILE="$NVIDIA_FILE" STRATPICK_LOG=none \
+    STRATPICK_SESSION_STRATUM=arch \
+    STRATPICK_DIRS="wayland|$FIXTURES/wayland-sessions" \
     "$PICKER" --dry-run "$arch_sway_idx" 2>&1 || true)
 assert_contains "$out" "exec=/bedrock/bin/strat arch sway --unsupported-gpu" \
     "init stratum sessions keep their strat prefix"
+
+echo ""
+echo "Test 28: staged install and uninstall"
+STAGE=$FIXTURES/stage
+"$PROJECT_ROOT/install.sh" --destdir "$STAGE" --prefix /usr \
+    --bedrock --nvidia --user testuser >/dev/null 2>&1
+[ -x "$STAGE/usr/bin/stratpicker" ] && installed=yes || installed=no
+assert_eq "$installed" "yes" "staged picker installed"
+[ -f "$STAGE/bedrock/share/session-picker/refresh-nvidia-compat" ] && nv=yes || nv=no
+assert_eq "$nv" "yes" "staged NVIDIA refresh helper installed"
+[ -f "$STAGE/etc/systemd/system/bedrock-nvidia-compat.timer" ] && timer=yes || timer=no
+assert_eq "$timer" "yes" "staged systemd timer installed"
+[ -f "$STAGE/etc/systemd/system/getty@tty1.service.d/autologin.conf" ] && auto=yes || auto=no
+assert_eq "$auto" "yes" "staged autologin drop-in installed"
+
+"$PROJECT_ROOT/uninstall.sh" --destdir "$STAGE" --prefix /usr --yes >/dev/null 2>&1
+[ -e "$STAGE/usr/bin/stratpicker" ] && left=yes || left=no
+assert_eq "$left" "no" "staged picker removed"
+[ -e "$STAGE/bedrock/share/session-picker/session-picker" ] && left=yes || left=no
+assert_eq "$left" "no" "staged Bedrock picker removed"
+[ -e "$STAGE/etc/systemd/system/getty@tty1.service.d/autologin.conf" ] && left=yes || left=no
+assert_eq "$left" "no" "staged managed autologin removed"
+
+echo ""
+echo "Test 29: uninstall preserves a customised autologin file"
+STAGE2=$FIXTURES/stage2
+mkdir -p "$STAGE2/etc/systemd/system/getty@tty1.service.d"
+printf "[Service]\nExecStart=-/sbin/agetty --autologin custom %%I \$TERM\n" \
+    >"$STAGE2/etc/systemd/system/getty@tty1.service.d/autologin.conf"
+"$PROJECT_ROOT/uninstall.sh" --destdir "$STAGE2" --prefix /usr --yes >/dev/null 2>&1
+[ -f "$STAGE2/etc/systemd/system/getty@tty1.service.d/autologin.conf" ] && kept=yes || kept=no
+assert_eq "$kept" "yes" "custom autologin file is preserved"
 
 # Summary
 echo ""

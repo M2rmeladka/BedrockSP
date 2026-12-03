@@ -2,6 +2,7 @@
 build/
 dist/
 *.tar.gz
+*-dirty*
 stratpick-*/
 
 # Test artifacts

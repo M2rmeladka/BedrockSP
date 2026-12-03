@@ -18,45 +18,89 @@ COMPAT=/bedrock/share/session-picker/nvidia-compat
 CONF=/bedrock/share/session-picker/nvidia-compat.conf
 CONF_NAME=00-bedrock-nvidia-compat.conf
 
-if [ "$(id -u)" != 0 ]; then
-	printf 'refresh-nvidia-compat: must be run as root\n' >&2
-	exit 1
-fi
+# --------------------------------------------------------------------------
+# Explicit environment checks
+# --------------------------------------------------------------------------
 
-[ -r /proc/driver/nvidia/version ] || {
-	printf 'refresh-nvidia-compat: no NVIDIA kernel module loaded; nothing to do\n'
-	exit 0
+require_root() {
+	if [ "$(id -u)" != 0 ]; then
+		printf 'refresh-nvidia-compat: must be run as root\n' >&2
+		exit 1
+	fi
 }
 
-kver=$(sed -n 's/.*Module for x86_64[[:space:]]*\([0-9][0-9.]*\).*/\1/p' \
-	/proc/driver/nvidia/version 2>/dev/null | head -n 1)
-[ -n "$kver" ] || {
-	printf 'refresh-nvidia-compat: cannot parse kernel module version\n' >&2
-	exit 1
+require_nvidia_module() {
+	[ -r /proc/driver/nvidia/version ] || {
+		printf 'refresh-nvidia-compat: no NVIDIA kernel module loaded; nothing to do\n'
+		exit 0
+	}
 }
+
+require_tools() {
+	for t in basename cat chmod cut grep head ln mkdir mv readlink rm sed; do
+		command -v "$t" >/dev/null 2>&1 || {
+			printf 'refresh-nvidia-compat: required tool not found: %s\n' "$t" >&2
+			exit 1
+		}
+	done
+}
+
+# List enabled strata (skipping the 'bedrock' pseudo-stratum).  Returns empty
+# if brl is unavailable.
+list_strata() {
+	if [ -x /bedrock/bin/brl ]; then
+		/bedrock/bin/brl list 2>/dev/null || true
+	elif command -v brl >/dev/null 2>&1; then
+		brl list 2>/dev/null || true
+	fi
+}
+
+strat_ldconfig() {
+	# Run ldconfig inside a stratum; best-effort.
+	if [ -x /bedrock/bin/strat ]; then
+		/bedrock/bin/strat "$1" ldconfig >/dev/null 2>&1
+	elif command -v strat >/dev/null 2>&1; then
+		strat "$1" ldconfig >/dev/null 2>&1
+	else
+		return 1
+	fi
+}
+
+# --------------------------------------------------------------------------
+# Kernel module version parsing
+# --------------------------------------------------------------------------
+
+# Extract the NVIDIA kernel module version.  Handles open-kernel,
+# closed-kernel and three-component versions by taking the first
+# NNN.NN[.NN] number on the first line.  The version may be followed by a
+# build date, GCC version, or non-ASCII text.
+parse_kver() {
+	grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' \
+		/proc/driver/nvidia/version 2>/dev/null | head -n 1
+}
+
+# --------------------------------------------------------------------------
+# Compatibility farm inspection
+# --------------------------------------------------------------------------
 
 compat_ok() {
+	kv=$1
 	[ -r "$COMPAT/VERSION" ] || return 1
-	[ "$(cat "$COMPAT/VERSION" 2>/dev/null)" = "$kver" ] || return 1
+	[ "$(cat "$COMPAT/VERSION" 2>/dev/null)" = "$kv" ] || return 1
 	[ -r "$COMPAT/10_nvidia.json" ] || return 1
 	[ -e "$COMPAT/libEGL_nvidia.so.0" ] || return 1
 	[ -e "$COMPAT/libGLX_nvidia.so.0" ] || return 1
 	[ -e "$COMPAT/libnvidia-ml.so.1" ] || return 1
-	for f in "$COMPAT"/*; do
-		[ -e "$f" ] || return 1
-	done
 	return 0
 }
 
-printf 'Kernel NVIDIA module: %s\n' "$kver"
+# --------------------------------------------------------------------------
+# Find a stratum whose userspace matches the loaded kernel module
+# --------------------------------------------------------------------------
 
-rebuilt=0
-if compat_ok; then
-	printf 'Compatibility userspace: up to date (%s)\n' "$kver"
-else
-	# Find the stratum whose userspace matches the loaded module.
-	src=
-	for s in $(/bedrock/bin/brl list 2>/dev/null); do
+find_matching_stratum() {
+	kv=$1
+	for s in $(list_strata); do
 		[ "$s" = bedrock ] && continue
 		for d in \
 			"/bedrock/strata/$s/usr/lib/x86_64-linux-gnu" \
@@ -67,22 +111,23 @@ else
 			for f in "$d"/libEGL_nvidia.so.*; do
 				[ -e "$f" ] || continue
 				v=${f##*.so.}
-				if [ "$v" = "$kver" ]; then
-					src=$d
-					break 3
+				if [ "$v" = "$kv" ]; then
+					printf '%s\n' "$d"
+					return 0
 				fi
 			done
 		done
 	done
+	return 1
+}
 
-	if [ -z "$src" ]; then
-		printf 'refresh-nvidia-compat: no stratum provides NVIDIA userspace %s\n' "$kver" >&2
-		printf 'Install matching NVIDIA userspace in one stratum first.\n' >&2
-		exit 1
-	fi
+# --------------------------------------------------------------------------
+# Build the symlink farm
+# --------------------------------------------------------------------------
 
-	printf 'Matching userspace:     %s\n' "$src"
-
+build_farm() {
+	src=$1
+	kv=$2
 	tmp="$COMPAT.tmp.$$"
 	rm -rf "$tmp"
 	mkdir -p "$tmp"
@@ -109,7 +154,7 @@ else
     }
 }
 EOF
-	printf '%s\n' "$kver" >"$tmp/VERSION"
+	printf '%s\n' "$kv" >"$tmp/VERSION"
 	chmod -R a+rX "$tmp"
 
 	rm -rf "$COMPAT.old"
@@ -118,37 +163,46 @@ EOF
 	fi
 	mv "$tmp" "$COMPAT"
 	rm -rf "$COMPAT.old"
-	rebuilt=1
-fi
+}
 
-cat >"$CONF" <<EOF
+write_conf() {
+	cat >"$CONF" <<EOF
 # Bedrock: use NVIDIA userspace matching the shared kernel module.
 # Regenerate with /bedrock/share/session-picker/refresh-nvidia-compat.
 $COMPAT
 EOF
-chmod 644 "$CONF"
+	chmod 644 "$CONF"
+}
 
-# Add the compatibility path only to strata whose own userspace does not match
-# the loaded kernel module.  Matching strata keep their native libraries.
-for s in $(/bedrock/bin/brl list 2>/dev/null); do
-	[ "$s" = bedrock ] && continue
-	st=/bedrock/strata/$s
-	[ -d "$st/etc/ld.so.conf.d" ] || continue
+# --------------------------------------------------------------------------
+# Apply linker override to a single stratum
+# --------------------------------------------------------------------------
 
-	match=
+stratum_has_native_match() {
+	st=$1
+	kv=$2
 	for f in \
-		"$st"/usr/lib/x86_64-linux-gnu/libEGL_nvidia.so."$kver" \
-		"$st"/usr/lib64/libEGL_nvidia.so."$kver" \
-		"$st"/usr/lib/libEGL_nvidia.so."$kver"
+		"$st"/usr/lib/x86_64-linux-gnu/libEGL_nvidia.so."$kv" \
+		"$st"/usr/lib64/libEGL_nvidia.so."$kv" \
+		"$st"/usr/lib/libEGL_nvidia.so."$kv"
 	do
-		[ -e "$f" ] && match=1 && break
+		[ -e "$f" ] && return 0
 	done
+	return 1
+}
+
+apply_to_stratum() {
+	s=$1
+	kv=$2
+	rebuilt=$3
+	st=/bedrock/strata/$s
+	[ -d "$st/etc/ld.so.conf.d" ] || return 0
 
 	conf="$st/etc/ld.so.conf.d/$CONF_NAME"
-	if [ -n "$match" ]; then
+	if stratum_has_native_match "$st" "$kv"; then
 		if [ -e "$conf" ] || [ -L "$conf" ]; then
 			rm -f "$conf"
-			if /bedrock/bin/strat "$s" ldconfig >/dev/null 2>&1; then
+			if strat_ldconfig "$s"; then
 				printf '  %-10s native userspace matches; override removed\n' "$s"
 			else
 				printf '  %-10s WARNING: ldconfig failed\n' "$s" >&2
@@ -163,7 +217,7 @@ for s in $(/bedrock/bin/brl list 2>/dev/null); do
 			changed=1
 		fi
 		if [ "$rebuilt" = 1 ] || [ "$changed" = 1 ]; then
-			if /bedrock/bin/strat "$s" ldconfig >/dev/null 2>&1; then
+			if strat_ldconfig "$s"; then
 				printf '  %-10s using compatibility userspace\n' "$s"
 			else
 				printf '  %-10s WARNING: ldconfig failed\n' "$s" >&2
@@ -172,6 +226,50 @@ for s in $(/bedrock/bin/brl list 2>/dev/null); do
 			printf '  %-10s using compatibility userspace (unchanged)\n' "$s"
 		fi
 	fi
-done
+}
 
-printf 'NVIDIA compatibility userspace ready (%s).\n' "$kver"
+# --------------------------------------------------------------------------
+# Main
+# --------------------------------------------------------------------------
+
+main() {
+	require_root
+	require_tools
+	require_nvidia_module
+
+	kver=$(parse_kver)
+	[ -n "$kver" ] || {
+		printf 'refresh-nvidia-compat: cannot parse kernel module version\n' >&2
+		exit 1
+	}
+
+	printf 'Kernel NVIDIA module: %s\n' "$kver"
+
+	rebuilt=0
+	if compat_ok "$kver"; then
+		printf 'Compatibility userspace: up to date (%s)\n' "$kver"
+	else
+		if src=$(find_matching_stratum "$kver"); then
+			printf 'Matching userspace:     %s\n' "$src"
+			build_farm "$src" "$kver"
+			rebuilt=1
+		else
+			printf 'refresh-nvidia-compat: no stratum provides NVIDIA userspace %s\n' "$kver" >&2
+			printf 'Install matching NVIDIA userspace in one stratum first.\n' >&2
+			exit 1
+		fi
+	fi
+
+	write_conf
+
+	# Add the compatibility path only to strata whose own userspace does not
+	# match the loaded kernel module.  Matching strata keep native libraries.
+	for s in $(list_strata); do
+		[ "$s" = bedrock ] && continue
+		apply_to_stratum "$s" "$kver" "$rebuilt"
+	done
+
+	printf 'NVIDIA compatibility userspace ready (%s).\n' "$kver"
+}
+
+main "$@"

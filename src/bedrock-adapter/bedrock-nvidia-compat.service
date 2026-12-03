@@ -1,9 +1,12 @@
 [Unit]
 Description=Bedrock NVIDIA userspace compatibility
-After=systemd-modules-load.service
+After=systemd-modules-load.service local-fs.target
 Before=getty@tty1.service
 ConditionPathExists=/bedrock/share/session-picker/refresh-nvidia-compat
 
 [Service]
 Type=oneshot
 ExecStart=/bedrock/share/session-picker/refresh-nvidia-compat
+
+[Install]
+WantedBy=multi-user.target

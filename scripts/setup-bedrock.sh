@@ -1,203 +1,165 @@
 #!/bin/sh
-# Universal session-picker + networking setup for Bedrock Linux 0.7.x.
-# The historical "universal-sddm" path is kept for compatibility, but SDDM is
-# not used: tty1 autologin starts the session picker through fish.
-# Safe to re-run after `brl fetch <distro>`.  Run as root.
+# Bedrock integration helper for stratpick.
+#
+# The picker discovers sessions directly from every stratum, so this script no
+# longer installs SDDM themes or DHCP units.  It checks the Bedrock-specific
+# prerequisites, applies the cross-stratum configuration, and refreshes the
+# NVIDIA userspace farm after a driver update.
+
 set -eu
 
-ROOT=/bedrock/share/universal-sddm
-NET_UNIT=bedrock-universal-net.service
-OLD_UNIT=bedrock-dhcpcd.service
+SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+ROOT_DIR=$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)
+# shellcheck source=scripts/lib/common.sh
+. "$SCRIPT_DIR/lib/common.sh"
 
-mkdir -p "$ROOT/sddm.conf.d" "$ROOT/sessions/wayland" "$ROOT/sessions/x11" "$ROOT/themes"
+BEDROCK_SHARE=${BEDROCK_SHARE:-/bedrock/share/session-picker}
+ACTION=check
 
-# ---------------------------------------------------------------------------
-# Canonical configuration (shared by every stratum)
-# ---------------------------------------------------------------------------
-if [ ! -f "$ROOT/sddm.conf" ]; then
-    cat > "$ROOT/sddm.conf" <<'EOF'
-# Universal Bedrock SDDM config. Shared by all strata via symlinks.
-[General]
-DisplayServer=x11
-Numlock=none
+usage() {
+	cat <<EOF
+Usage: $0 [--check | --apply | --install] [--help]
+
+  --check    Verify Bedrock, the picker, sessions and NVIDIA compat (default)
+  --apply    Run 'brl apply', reload systemd, refresh NVIDIA compat
+  --install  Delegate to install.sh --bedrock --nvidia for \$SUDO_USER
 EOF
-fi
+}
 
-if [ ! -f "$ROOT/sddm.conf.d/autologin.conf" ]; then
-    cat > "$ROOT/sddm.conf.d/autologin.conf" <<'EOF'
-# Set User=m2 and Session=/usr/share/wayland-sessions/<name>.desktop to autologin.
-[Autologin]
-User=
-Session=
-Relogin=false
-EOF
-fi
-
-if [ ! -f "$ROOT/sddm.conf.d/kde_settings.conf" ]; then
-    cat > "$ROOT/sddm.conf.d/kde_settings.conf" <<'EOF'
-[Theme]
-Current=breeze
-EOF
-fi
-
-if [ ! -f "$ROOT/sddm.conf.d/wayland.conf" ]; then
-    cat > "$ROOT/sddm.conf.d/wayland.conf" <<'EOF'
-[Wayland]
-SessionDir=/usr/local/share/wayland-sessions,/usr/share/wayland-sessions
-EOF
-fi
-
-# ---------------------------------------------------------------------------
-# Canonical session files: harvest from crossfs and every stratum, dedupe.
-# ---------------------------------------------------------------------------
-for f in /bedrock/cross/wayland-sessions/*.desktop \
-         /bedrock/strata/*/usr/share/wayland-sessions/*.desktop; do
-    [ -f "$f" ] || continue
-    b=$(basename "$f")
-    [ -e "$ROOT/sessions/wayland/$b" ] || cp -p "$f" "$ROOT/sessions/wayland/$b"
+while [ $# -gt 0 ]; do
+	case "$1" in
+		--check) ACTION=check ;;
+		--apply) ACTION=apply ;;
+		--install) ACTION=install ;;
+		-h|--help) usage; exit 0 ;;
+		*) err "unknown option: $1"; usage >&2; exit 1 ;;
+	esac
+	shift
 done
 
-for f in /bedrock/cross/xsessions/*.desktop \
-         /bedrock/strata/*/usr/share/xsessions/*.desktop; do
-    [ -f "$f" ] || continue
-    b=$(basename "$f")
-    case "$b" in *.desktop) ;; *) continue ;; esac
-    [ -e "$ROOT/sessions/x11/$b" ] || cp -p "$f" "$ROOT/sessions/x11/$b"
-done
+check_bedrock() {
+	status=0
 
-# A common theme so every stratum has the same greeter look.
-if [ ! -d "$ROOT/themes/breeze" ]; then
-    for t in /bedrock/strata/*/usr/share/sddm/themes/breeze; do
-        if [ -d "$t" ]; then cp -a "$t" "$ROOT/themes/breeze"; break; fi
-    done
-fi
+	if [ -d /bedrock ]; then
+		ok "Bedrock root: /bedrock"
+	else
+		err "Bedrock root /bedrock is missing"
+		return 1
+	fi
 
-# ---------------------------------------------------------------------------
-# SDDM is intentionally not used. The tty session picker is global and is
-# enabled for every stratum through bedrock.conf [etc-symlinks]. Do not
-# recreate display-manager.service or point it back at SDDM here.
-# ---------------------------------------------------------------------------
+	if command -v brl >/dev/null 2>&1; then
+		ok "brl found: $(command -v brl)"
+	else
+		err "brl not found in PATH"
+		status=1
+	fi
 
-# ---------------------------------------------------------------------------
-# Apply to every non-bedrock stratum.
-# ---------------------------------------------------------------------------
-for s in $(/bedrock/bin/brl list); do
-    [ "$s" = bedrock ] && continue
-    st=/bedrock/strata/$s
-    [ -d "$st" ] || continue
+	if command -v strat >/dev/null 2>&1; then
+		ok "strat found: $(command -v strat)"
+	else
+		err "strat not found in PATH"
+		status=1
+	fi
 
-    # SDDM config
-    ln -sfn "$ROOT/sddm.conf"     "$st/etc/sddm.conf"
-    ln -sfn "$ROOT/sddm.conf.d"   "$st/etc/sddm.conf.d"
+	init=$(basename "$(readlink -f /bedrock/run/init-alias 2>/dev/null)" 2>/dev/null)
+	if [ -n "$init" ]; then
+		ok "init stratum: $init"
+	else
+		warn "cannot resolve /bedrock/run/init-alias"
+	fi
 
-    # Sessions
-    mkdir -p "$st/usr/share/wayland-sessions" "$st/usr/share/xsessions"
-    for f in "$ROOT"/sessions/wayland/*.desktop; do
-        [ -e "$f" ] || continue
-        target="$st/usr/share/wayland-sessions/$(basename "$f")"
-        # Never replace a stratum's native session file with the shared one.
-        [ -e "$target" ] || ln -sfn "$f" "$target"
-    done
-    for f in "$ROOT"/sessions/x11/*.desktop; do
-        [ -e "$f" ] || continue
-        target="$st/usr/share/xsessions/$(basename "$f")"
-        [ -e "$target" ] || ln -sfn "$f" "$target"
-    done
+	if [ -x "$BEDROCK_SHARE/session-picker" ]; then
+		ok "picker: $BEDROCK_SHARE/session-picker"
+	else
+		err "picker missing: run 'sudo make install-bedrock'"
+		status=1
+	fi
 
-    # Theme
-    if [ -d "$ROOT/themes/breeze" ]; then
-        mkdir -p "$st/usr/share/sddm/themes"
-        ln -sfn "$ROOT/themes/breeze" "$st/usr/share/sddm/themes/breeze"
-    fi
-done
+	sessions=0
+	for f in /bedrock/strata/*/usr/share/wayland-sessions/*.desktop; do
+		[ -f "$f" ] && sessions=$((sessions + 1))
+	done
+	if [ "$sessions" -gt 0 ]; then
+		ok "Wayland session files: $sessions"
+	else
+		warn "no Wayland session files found in /bedrock/strata"
+	fi
 
-# ---------------------------------------------------------------------------
-# Universal networking: run a DHCP client from whichever stratum owns one,
-# through `strat` so the dynamic linker sees the right libraries.
-# ---------------------------------------------------------------------------
-provider=""
-for s in $(/bedrock/bin/brl list); do
-    [ "$s" = bedrock ] && continue
-    st=/bedrock/strata/$s
-    for p in /usr/sbin/dhcpcd /sbin/dhcpcd /usr/bin/dhclient /sbin/dhclient; do
-        if [ -x "$st$p" ]; then
-            provider="$s|$p"
-            break 2
-        fi
-    done
-done
+	if [ -r /proc/driver/nvidia/version ]; then
+		kver=$(grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' \
+			/proc/driver/nvidia/version 2>/dev/null | head -n 1)
+		ok "NVIDIA module: ${kver:-unknown}"
+		if [ -r "$BEDROCK_SHARE/nvidia-compat/VERSION" ]; then
+			cver=$(cat "$BEDROCK_SHARE/nvidia-compat/VERSION" 2>/dev/null)
+			if [ -n "$kver" ] && [ "$kver" = "$cver" ]; then
+				ok "NVIDIA compat: $cver"
+			else
+				warn "NVIDIA compat mismatch: module=$kver compat=$cver"
+				warn "run: sudo $BEDROCK_SHARE/refresh-nvidia-compat"
+			fi
+		else
+			warn "NVIDIA compat farm is missing"
+			warn "run: sudo $BEDROCK_SHARE/refresh-nvidia-compat"
+		fi
+	else
+		ok "NVIDIA module: not loaded (compat not needed)"
+	fi
 
-if [ -n "$provider" ]; then
-    pstratum=${provider%%|*}
-    pbinary=${provider#*|}
-    case "$pbinary" in
-        *dhclient)
-            start="/bedrock/bin/strat $pstratum $pbinary -d -q"
-            stop="/bedrock/bin/strat $pstratum $pbinary -r"
-            ;;
-        *)
-            start="/bedrock/bin/strat $pstratum $pbinary -B -q"
-            stop="/bedrock/bin/strat $pstratum $pbinary -x"
-            ;;
-    esac
+	if have systemctl && [ -d /run/systemd/system ]; then
+		for unit in bedrock-nvidia-compat.service bedrock-nvidia-compat.timer; do
+			if systemctl is-enabled "$unit" >/dev/null 2>&1; then
+				ok "systemd: $unit enabled"
+			else
+				warn "systemd: $unit is not enabled"
+			fi
+		done
+	fi
 
-    for s in $(/bedrock/bin/brl list); do
-        [ "$s" = bedrock ] && continue
-        st=/bedrock/strata/$s
-        [ -d "$st/etc/systemd/system" ] || continue
+	return "$status"
+}
 
-        # Remove the old broken unit and its enable links.
-        rm -f "$st/etc/systemd/system/$OLD_UNIT"
-        rm -f "$st/etc/systemd/system/multi-user.target.wants/$OLD_UNIT"
+apply() {
+	require_root_for_live_system
 
-        cat > "$st/etc/systemd/system/$NET_UNIT" <<EOF
-[Unit]
-Description=Universal Bedrock DHCP ($pbinary from $pstratum)
-After=network.target
-Wants=network-online.target
-StartLimitIntervalSec=60
-StartLimitBurst=5
+	if ! command -v brl >/dev/null 2>&1; then
+		die "brl not found; is this a Bedrock system?"
+	fi
 
-[Service]
-Type=simple
-ExecStart=$start
-ExecStop=$stop
-Restart=on-failure
-RestartSec=2s
+	log "Applying Bedrock cross-stratum configuration"
+	run brl apply
 
-[Install]
-WantedBy=multi-user.target
-EOF
-        mkdir -p "$st/etc/systemd/system/multi-user.target.wants"
-        ln -sfn "$st/etc/systemd/system/$NET_UNIT" \
-                "$st/etc/systemd/system/multi-user.target.wants/$NET_UNIT"
-    done
-    echo "Network provider: $pstratum:$pbinary"
-else
-    echo "WARNING: no dhcpcd/dhclient found in any stratum" >&2
-fi
+	if have systemctl && [ -d /run/systemd/system ]; then
+		run systemctl daemon-reload
+		if [ -f /etc/systemd/system/bedrock-nvidia-compat.timer ]; then
+			run systemctl enable --now bedrock-nvidia-compat.timer
+		fi
+		if [ -f /etc/systemd/system/bedrock-nvidia-compat.service ]; then
+			run systemctl start bedrock-nvidia-compat.service
+		fi
+	fi
 
-# Apply Bedrock configuration, including the picker getty autologin and
-# the display-manager mask, to every stratum.
-brl apply >/dev/null 2>&1 || true
+	if [ -x "$BEDROCK_SHARE/refresh-nvidia-compat" ]; then
+		log "Refreshing NVIDIA userspace compatibility"
+		run "$BEDROCK_SHARE/refresh-nvidia-compat"
+	fi
 
-# Apply immediately to the currently running init.
-systemctl daemon-reload 2>/dev/null || true
-systemctl stop "$OLD_UNIT" 2>/dev/null || true
-systemctl disable "$OLD_UNIT" 2>/dev/null || true
-if [ -n "$provider" ]; then
-    systemctl enable "$NET_UNIT" 2>/dev/null || true
-    systemctl restart "$NET_UNIT" 2>/dev/null || true
-fi
+	ok "Bedrock setup applied."
+}
 
-# A new stratum may need its NVIDIA userspace adapted to the shared kernel
-# module before the next session starts.
-if [ -x /bedrock/share/session-picker/refresh-nvidia-compat ]; then
-    /bedrock/share/session-picker/refresh-nvidia-compat || true
-fi
+install_bedrock() {
+	user=${SUDO_USER:-$(invoking_user)}
+	[ -n "$user" ] || die "cannot determine the user for tty1 autologin; set SUDO_USER"
+	exec "$ROOT_DIR/install.sh" --bedrock --nvidia --user "$user"
+}
 
-if [ ! -x /bedrock/share/session-picker/session-picker ]; then
-    echo "WARNING: /bedrock/share/session-picker/session-picker is missing" >&2
-fi
-
-echo "Universal session-picker setup applied to: $(/bedrock/bin/brl list | tr '\n' ' ')"
+case "$ACTION" in
+	check)
+		check_bedrock
+		;;
+	apply)
+		apply
+		;;
+	install)
+		install_bedrock
+		;;
+esac

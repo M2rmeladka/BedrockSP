@@ -1,115 +1,177 @@
 # Changelog
 
-All notable changes to this project will be documented in this format.
+All notable changes to this project are documented here.
 
 ## [Unreleased]
+
+## [0.1.3] - 2026-12-03
+
+This release is a full cleanup pass over the repository, installers, picker,
+NVIDIA helper, tests and documentation.
+
+### Added
+
+- `VERSION` file, `stratpicker --version`, and a canonical `stratpicker`
+  command with a `stratpick` compatibility symlink.
+- Configuration files: `/etc/stratpick.conf` and
+  `${XDG_CONFIG_HOME:-~/.config}/stratpick/config`, plus
+  `STRATPICK_CONFIG` for an explicit file. Files are parsed as `KEY=VALUE`,
+  never sourced.
+- `STRATPICK_NVIDIA=auto|on|off` policy for the NVIDIA environment and the
+  Sway `--unsupported-gpu` flag.
+- Last-choice memory and `STRATPICK_TIMEOUT` auto-launch.
+- Log rotation (`STRATPICK_LOG_MAX_KB`) and session-log pruning
+  (`STRATPICK_LOG_KEEP`).
+- Shared `scripts/lib/common.sh` helpers for logging, root checks, dry-run,
+  confirmation and user lookup.
+- `install.sh --destdir`, `--dry-run`, `--yes`, managed-autologin marker, and
+  staged installs that do not call `systemctl` or `brl`.
+- `uninstall.sh --yes`, `--dry-run`, `--purge`, `--keep-autologin`; it stops
+  the NVIDIA units, removes per-stratum linker overrides, and preserves
+  customised autologin files, logs and the generated NVIDIA farm by default.
+- Tests for empty session directories, duplicate base/display names,
+  non-executable `TryExec`, CRLF files, `[Desktop Action]` scoping, `%%`
+  handling, NVIDIA policy/config, log rotation, sanitised session log names,
+  staged install/uninstall, and custom-autologin preservation.
+- `make check`, `make fmt`, `make dist`, `make release`, complete `.PHONY`,
+  and `##` help text for every target.
+- `examples/stratpick.conf` and `docs/releases/v0.1.3.md`.
+- `scripts/setup-bedrock.sh` is now a `--check` / `--apply` / `--install`
+  helper for Bedrock prerequisites, `brl apply`, and NVIDIA refresh.
+
+### Changed
+
+- Unified state/log naming under `~/.local/state/stratpicker/`; the
+  `SESSION_PICKER_*` environment variables remain aliases for `STRATPICK_*`.
+- The picker accepts `STRATPICK_DIRS_WAYLAND` / `STRATPICK_DIRS_X11` in
+  addition to the legacy `STRATPICK_DIRS` format.
+- NVIDIA service is enabled at `multi-user.target` and ordered before
+  `getty@tty1.service`; the timer remains the periodic refresh.
+- On Bedrock, systemd units and the autologin drop-in are installed in
+  `/bedrock/share/session-picker/` and symlinked from `/etc/systemd/system/`,
+  so `brl apply` can propagate them to every stratum.
+- `contrib/nvidia-compat/refresh-nvidia-compat` is split into small functions
+  with explicit root/tool/module checks, and parses the first
+  `NNN.NN[.NN]` version from both open and closed kernel module layouts.
+- README rewritten with one troubleshooting section, accurate install paths,
+  configuration docs, uninstall behaviour, log rotation and last-choice
+  details.
+- `Makefile` is the single entry point for install, uninstall, lint, tests,
+  packaging and release.
+
+### Fixed
+
+- `install.sh` no longer references an undefined `SCRIPT_DIR` and actually
+  installs the picker.
+- `uninstall.sh` no longer calls `run run ...`, which accidentally tried to
+  execute a command named `run`.
+- `.desktop` parsing is scoped to `[Desktop Entry]`, strips CRLF, handles
+  `%%` as a literal percent, converts `DesktopNames` semicolons to colons,
+  and ignores duplicate base or display names.
+- NVIDIA version parsing no longer drops the major version or depends on the
+  open-module wording.
+- `--unsupported-gpu` and NVIDIA environment variables are conditional on the
+  NVIDIA policy and module state.
+- Empty session lists, Ctrl+C, SIGTERM and Ctrl+D exit cleanly with a useful
+  message and a sane terminal.
+- Session log filenames sanitise the session id before use.
+- Removed SDDM/DHCP leftovers and the stale `/bedrock/share/session-picker`
+  assumption from `setup-bedrock.sh`.
+
+### Removed
+
+- Out-of-scope SDDM theme, autologin and DHCP unit generation from
+  `scripts/setup-bedrock.sh`.
+
+## [0.1.2f2] - 2026-12-02
+
+### Fixed
+
+- CI: replaced the nonexistent `actions/setup-shell` action with
+  `apt-get install shellcheck`.
+- Installer and uninstaller rewrites for `--prefix`, `--dry-run`, service
+  cleanup and clearer output.
+- README troubleshooting section and X11 support row.
 
 ## [0.1.2] - 2026-12-02
 
 ### Fixed
-- Plasma (Wayland) sessions launched from the TTY session picker now exit cleanly
-  (previously exited with status `127` because init-stratum sessions were started
-  without a stratum prefix, resolving `/usr/lib/plasma-dbus-run-session-if-needed`
-  against the hijacked/Debian root instead of the Arch stratum).
-- All sessions — including init-stratum ones — now launch through
+
+- Plasma (Wayland) sessions launched from the TTY session picker now exit
+  cleanly. Previously they exited with status `127` because init-stratum
+  sessions were started without a stratum prefix, resolving
+  `/usr/lib/plasma-dbus-run-session-if-needed` against the hijacked/Debian
+  root instead of the Arch stratum.
+- All sessions, including init-stratum ones, now launch through
   `/bedrock/bin/strat <stratum>`, and `TryExec` is checked inside the session
   stratum.
-- Installer: `--user` flag now works without `--bedrock`; autologin config is
-  installed independently.
-- Installer: `make install-bedrock` uses `$(SUDO_USER)` instead of `$(USER)` to
-  prevent root autologin on tty1.
-- NVIDIA compat: service/timer paths unified to `/bedrock/share/session-picker/`;
-  uninstall.sh checks both prefix and Bedrock locations.
-- NVIDIA environment: `GBM_BACKEND=nvidia-drm`, `WLR_NO_HARDWARE_CURSORS=1` and
-  `__GL_*` variables are now conditional on a config file option (default: on for
-  single-GPU NVIDIA, off for hybrid systems).
-- Picker: `--test` output now shows the init stratum and prints a hint on exit
-  status `127`.
+- Installer: `--user` works without `--bedrock`; autologin is installed
+  independently.
+- Installer: `make install-bedrock` uses `$(SUDO_USER)` instead of `$(USER)`.
+- NVIDIA compat: service/timer paths unified under
+  `/bedrock/share/session-picker/`; `uninstall.sh` checks both prefix and
+  Bedrock locations.
+- Picker: `--test` shows the init stratum and prints a hint for exit status
+  `127`.
 
 ### Added
-- Hermetic test infrastructure: mock `strat` and `brl` commands in
-  `test/fixtures/fakebin/`, test runner prepends `PATH=$FIXTURES/fakebin:$PATH`.
-- `STRATPICK_NVIDIA_VERSION_FILE` environment variable for under-testing NVIDIA
-  version without `/proc/driver/nvidia/version`.
-- Bidirectional `STRATPICK_*` / `SESSION_PICKER_*` compatibility aliases in the
-  picker script (deprecated aliases, new primary variables).
-- Unified naming: canonical `stratpicker` command, `STRATPICK_LOG` (default
-  `~/.local/state/stratpicker/picker.log`), `~/.local/state/stratpicker/` log
-  directory.
-- `make lint` now checks `install.sh`, `uninstall.sh`, and `scripts/*.sh` in
-  addition to the main picker script.
 
-### Changed
-- README.md: session log directory updated to `~/.local/state/stratpicker/`.
-- `src/stratpick/stratpick`: usage message now says `stratpicker [--list | --test | --dry-run N]`.
-- `scripts/setup-bedrock.sh`: removed SDDM theme and DHCP unit generation
-  (out of scope for the session picker project).
-- `Makefile`: `make install-bedrock` and `make install-nvidia` use `$(SUDO_USER)`.
+- Hermetic test infrastructure: mock `strat` and `brl` commands in
+  `test/fixtures/fakebin/`.
+- `STRATPICK_NVIDIA_VERSION_FILE` test hook for systems without NVIDIA.
+- Regression tests for init-stratum session prefixes.
+- `SESSION_PICKER_SESSION_STRATUM` test hook.
 
 ## [0.1.1f2] - 2026-12-02
 
 ### Fixed
-- Plasma (Wayland) sessions launched from the TTY session picker exited with
-  status `127` because init-stratum sessions were started without a stratum
-  prefix, so `/usr/lib/plasma-dbus-run-session-if-needed` was resolved against
-  the hijacked/Debian root instead of the Arch stratum.
+
+- Plasma sessions on Bedrock now keep their `strat` prefix when launched from
+  the init stratum.
 
 ### Added
+
 - Regression tests for init-stratum sessions keeping the `strat` prefix.
-- `SESSION_PICKER_SESSION_STRATUM` test hook for attributing fixture sessions
-  to a stratum.
+- `SESSION_PICKER_SESSION_STRATUM` test hook.
 
 ## [0.1.1] - 2026-12-02
 
 ### Fixed
-- Plasma (Wayland) sessions launched from the TTY session picker exited with
-  status `127` because init-stratum sessions were started without a stratum
-  prefix, so `/usr/lib/plasma-dbus-run-session-if-needed` was resolved against
-  the hijacked/Debian root instead of the Arch stratum.
 
-### Added
-- Regression tests for init-stratum sessions keeping the `strat` prefix.
-- `SESSION_PICKER_SESSION_STRATUM` test hook for attributing fixture sessions
-  to a stratum.
-
-## [0.1.1] - 2026-12-02
-
-### Fixed
 - Niri sessions no longer relaunch the picker: `niri-session` is started with
   `-l`, so its login-shell re-exec does not trigger shell startup hooks again.
-- Plasma/KWin sessions now start reliably from a tty. Before launch, the picker
-  synchronizes the systemd user-manager environment with the current logind
-  session, removing stale session IDs, display variables, and compositor
-  sockets that could make KWin activate the wrong session or fail to open
-  `/dev/dri/card0`.
+- Plasma/KWin sessions synchronize the systemd user-manager environment with
+  the current logind session before launch, removing stale session IDs,
+  display variables and compositor sockets.
 - The picker exports `STRATPICK_ACTIVE=1` while launching a session. Login
-  shell hooks should skip the picker when it is set (see README and
-  `examples/fish/config.fish`).
-- Stale `DISPLAY` and `WAYLAND_DISPLAY` values are always cleared before a
-  session starts, preventing nested compositor launches.
-- The logind fallback now finds the session ID by searching the tty column
-  instead of assuming a fixed column position.
+  shell hooks skip the picker when it is set.
+- Stale `DISPLAY` and `WAYLAND_DISPLAY` values are cleared before a session
+  starts.
+- The logind fallback finds the session ID by searching the tty column instead
+  of assuming a fixed column position.
 
 ### Added
+
 - Regression tests for Niri's `-l` handling, the active-picker marker, and
   logind session lookup.
-- The test runner now populates its fixture directory from `test/fixtures`, so
-  the suite works on a fresh clone.
+- The test runner populates its fixture directory from `test/fixtures`, so the
+  suite works on a fresh clone.
 
 ## [0.1.0] - 2026-12-02
 
 ### Added
-- Initial release of stratpick TTY session picker
-- Bedrock Linux strata support with automatic session discovery
-- NVIDIA proprietary driver compatibility via symlink farm
-- Interactive menu with `--list`, `--test`, `--dry-run` modes
-- Session logging to `~/.local/state/session-picker/`
-- Automatic `--unsupported-gpu` for Sway on NVIDIA
-- Clean Wayland/NVIDIA environment per session
-- install.sh / uninstall.sh with dry-run support
-- Comprehensive test suite
-- shellcheck-clean POSIX sh code
+
+- Initial release of the TTY session picker.
+- Bedrock Linux strata support with automatic session discovery.
+- NVIDIA proprietary driver compatibility via a symlink farm.
+- Interactive menu with `--list`, `--test` and `--dry-run`.
+- Session logging.
+- Automatic `--unsupported-gpu` for Sway on NVIDIA.
+- Clean Wayland/NVIDIA environment per session.
+- `install.sh` / `uninstall.sh` with dry-run support.
+- Test suite and shellcheck-clean POSIX sh code.
 
 ### Security
-- Autologin requires explicit user configuration
-- Session logs may contain program output (opt-out via `SESSION_PICKER_LOG=none`)
+
+- Autologin requires explicit user configuration.
+- Session logs may contain program output (opt out via `STRATPICK_LOG=none`).
