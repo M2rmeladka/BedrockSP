@@ -399,12 +399,20 @@ mkdir -p "$FIXTURES/arch-only"
 cat >"$FIXTURES/arch-only/arch-only.desktop" <<'EOF'
 [Desktop Entry]
 Name=Arch Only
-Exec=/usr/lib/plasma-dbus-run-session-if-needed /bin/true
-TryExec=/usr/lib/plasma-dbus-run-session-if-needed
+Exec=arch-only-binary
+TryExec=arch-only-binary
 Type=Application
 DesktopNames=arch-only
 EOF
 out=$(env STRATPICK_INIT_STRATUM=arch \
+    HOME="$TEST_HOME" XDG_CONFIG_HOME="$TEST_HOME/.config" XDG_STATE_HOME="$TEST_STATE" \
+    STRATPICK_NVIDIA_VERSION_FILE="$NVIDIA_FILE" STRATPICK_LOG=none \
+    STRATPICK_SESSION_STRATUM=arch \
+    STRATPICK_DIRS="wayland|$FIXTURES/arch-only" \
+    "$PICKER" --list 2>&1 || true)
+assert_not_contains "$out" "Arch Only" "TryExec is not resolved on the host"
+
+out=$(env STRATPICK_INIT_STRATUM=arch FAKE_STRAT_PROGRAMS_arch="arch-only-binary" \
     HOME="$TEST_HOME" XDG_CONFIG_HOME="$TEST_HOME/.config" XDG_STATE_HOME="$TEST_STATE" \
     STRATPICK_NVIDIA_VERSION_FILE="$NVIDIA_FILE" STRATPICK_LOG=none \
     STRATPICK_SESSION_STRATUM=arch \

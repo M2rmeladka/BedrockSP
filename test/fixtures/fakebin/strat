@@ -1,15 +1,22 @@
 #!/bin/sh
-# Mock strat command for tests
+# Mock strat command for tests.
+#
 # Usage: strat <stratum> <command> [args...]
-# Forwards to the real command, but prefixes with /bedrock/bin/strat <stratum> when needed
-
-if [ -n "${STRATPICK_NVIDIA_VERSION_FILE:-}" ] && [ -f "${STRATPICK_NVIDIA_VERSION_FILE}" ]; then
-    . "${STRATPICK_NVIDIA_VERSION_FILE}"
-fi
+#
+# Programs that only exist in a stratum are simulated with
+# FAKE_STRAT_PROGRAMS_<stratum> (space-separated). Everything else is
+# forwarded to the host so the picker's command lookups stay realistic.
 
 stratum=$1
 shift
 
-# If no stratum prefix and not running as init stratum, add it
-# For tests, just forward the command
+eval "programs=\${FAKE_STRAT_PROGRAMS_${stratum}:-}"
+
+if [ "${1:-}" = sh ] && [ "${2:-}" = -c ] && [ "${3:-}" = 'command -v "$1" >/dev/null 2>&1' ]; then
+    wanted=${5:-}
+    for p in $programs; do
+        [ "$p" = "$wanted" ] && exit 0
+    done
+fi
+
 exec "$@"
