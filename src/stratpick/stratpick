@@ -10,7 +10,7 @@
 
 set -u
 
-STRATPICK_VERSION=0.1.4
+STRATPICK_VERSION=0.1.5
 
 INIT_STRATUM=$(basename "$(readlink -f /bedrock/run/init-alias 2>/dev/null)" 2>/dev/null)
 # Test hook: simulate a different booted stratum without changing init-alias.
@@ -118,7 +118,15 @@ config_issue() {
 
 load_config() {
 	config_file=$1
-	[ -r "$config_file" ] || return 0
+	# Missing optional files are fine.  An existing but unreadable file is
+	# not: report it instead of silently falling back to defaults.
+	if [ ! -e "$config_file" ] && [ ! -L "$config_file" ]; then
+		return 0
+	fi
+	if [ ! -r "$config_file" ]; then
+		config_issue "$config_file: cannot read configuration file"
+		return 0
+	fi
 	CONFIG_FILES="${CONFIG_FILES}${config_file}
 "
 	lineno=0
@@ -194,7 +202,13 @@ if [ -n "${XDG_CONFIG_HOME:-}" ]; then
 elif [ -n "${HOME:-}" ]; then
 	load_config "$HOME/.config/stratpick/config"
 fi
-[ -n "$STRATPICK_CONFIG" ] && load_config "$STRATPICK_CONFIG"
+if [ -n "$STRATPICK_CONFIG" ]; then
+	if [ -e "$STRATPICK_CONFIG" ] || [ -L "$STRATPICK_CONFIG" ]; then
+		load_config "$STRATPICK_CONFIG"
+	else
+		config_issue "$STRATPICK_CONFIG: file not found"
+	fi
+fi
 
 # Environment overrides configuration files.
 [ -n "${STRATPICK_NVIDIA:-}" ] && config_nvidia=$STRATPICK_NVIDIA

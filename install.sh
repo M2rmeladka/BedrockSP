@@ -175,6 +175,8 @@ install_dir "$SHAREDIR"
 install_file 644 "$SCRIPT_DIR/VERSION" "$SHAREDIR/VERSION"
 install_file 644 "$SCRIPT_DIR/README.md" "$SHAREDIR/README.md"
 install_file 644 "$SCRIPT_DIR/LICENSE" "$SHAREDIR/LICENSE"
+install_file 644 "$SCRIPT_DIR/examples/stratpick.conf" \
+	"$SHAREDIR/stratpick.conf.example"
 install_dir "$MANDIR"
 install_file 644 "$SCRIPT_DIR/docs/stratpicker.1" "$MANDIR/stratpicker.1"
 link_to stratpicker.1 "$(dest "$MANDIR")/stratpick.1"

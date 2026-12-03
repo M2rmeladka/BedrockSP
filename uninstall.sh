@@ -143,7 +143,7 @@ fi
 # ---------------------------------------------------------------------------
 remove_file "$(dest "$BINDIR/stratpicker")"
 remove_file "$(dest "$BINDIR/stratpick")"
-for f in VERSION README.md LICENSE; do
+for f in VERSION README.md LICENSE stratpick.conf.example; do
 	remove_file "$(dest "$SHAREDIR/$f")"
 done
 remove_dir_if_empty "$(dest "$SHAREDIR")"

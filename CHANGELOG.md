@@ -4,6 +4,27 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-03
+
+### Added
+
+- `install.sh` now installs a commented example configuration as
+  `$PREFIX/share/stratpick/stratpick.conf.example`; `uninstall.sh` removes it.
+- A test that the manual-page version matches `VERSION`, preventing release
+  drift between the picker, the tarball and the documentation.
+
+### Fixed
+
+- An explicit `STRATPICK_CONFIG` path that is missing, and any existing
+  configuration file that cannot be read, is now reported by `--test` and
+  `--doctor` instead of being silently ignored.
+- The staged install/uninstall test covers the example configuration.
+
+### Changed
+
+- The release notes for v0.1.4 record the 101-assertion count at that tag;
+  v0.1.5 adds four consistency checks.
+
 ## [0.1.4] - 2026-12-03
 
 ### Added

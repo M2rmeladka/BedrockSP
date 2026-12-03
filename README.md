@@ -73,7 +73,7 @@ Installed paths:
 |---|---|
 | `/usr/local/bin/stratpicker` | canonical picker command |
 | `/usr/local/bin/stratpick` | compatibility symlink |
-| `/usr/local/share/stratpick/` | version, README, license |
+| `/usr/local/share/stratpick/` | version, README, license, example config |
 | `/usr/local/share/man/man1/stratpicker.1` | manual page |
 | `/bedrock/share/session-picker/session-picker` | shared cross-stratum picker |
 | `/bedrock/share/session-picker/stratpicker` | symlink to the shared picker |
@@ -206,7 +206,8 @@ An explicit `STRATPICK_CONFIG=/path` file is loaded last among files.
 machines that must keep the integrated GPU as the default renderer, or when
 the NVIDIA userspace does not match the kernel module.
 
-See `examples/stratpick.conf` for a commented example.
+See `examples/stratpick.conf` for a commented example; installs also place a
+copy at `/usr/local/share/stratpick/stratpick.conf.example`.
 
 Configuration files are validated. Unknown `STRATPICK_*` keys, malformed
 lines and invalid numeric or policy values are reported by `--test` and

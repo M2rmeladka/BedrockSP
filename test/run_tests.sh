@@ -452,6 +452,8 @@ assert_eq "$auto" "yes" "staged autologin drop-in installed"
 assert_eq "$man" "yes" "staged man page installed"
 [ -L "$STAGE/usr/share/man/man1/stratpick.1" ] && manlink=yes || manlink=no
 assert_eq "$manlink" "yes" "staged stratpick man-page symlink installed"
+[ -f "$STAGE/usr/share/stratpick/stratpick.conf.example" ] && example=yes || example=no
+assert_eq "$example" "yes" "staged example config installed"
 
 "$PROJECT_ROOT/uninstall.sh" --destdir "$STAGE" --prefix /usr --yes >/dev/null 2>&1
 [ -e "$STAGE/usr/bin/stratpicker" ] && left=yes || left=no
@@ -464,6 +466,8 @@ assert_eq "$left" "no" "staged managed autologin removed"
 assert_eq "$left" "no" "staged man page removed"
 [ -e "$STAGE/usr/share/man/man1/stratpick.1" ] && left=yes || left=no
 assert_eq "$left" "no" "staged man-page symlink removed"
+[ -e "$STAGE/usr/share/stratpick/stratpick.conf.example" ] && left=yes || left=no
+assert_eq "$left" "no" "staged example config removed"
 
 echo ""
 echo "Test 29: uninstall preserves a customised autologin file"
@@ -562,6 +566,14 @@ assert_contains "$out" "STRATPICK_TIMEOUT must be a non-negative integer" \
 assert_contains "$out" "STRATPICK_LOG_MAX_KB must be a non-negative integer" \
     "negative log size is reported"
 
+out=$(env STRATPICK_CONFIG="$FIXTURES/missing.conf" \
+    HOME="$TEST_HOME" XDG_CONFIG_HOME="$TEST_HOME/.config" XDG_STATE_HOME="$TEST_STATE" \
+    STRATPICK_NVIDIA_VERSION_FILE="$NVIDIA_FILE" STRATPICK_LOG=none \
+    STRATPICK_SESSION_STRATUM=arch \
+    STRATPICK_DIRS="wayland|$FIXTURES/wayland-sessions" \
+    "$PICKER" --test 2>&1 || true)
+assert_contains "$out" "file not found" "missing explicit config file is reported"
+
 out=$(env STRATPICK_CONFIG="$FIXTURES/bad.conf" \
     HOME="$TEST_HOME" XDG_CONFIG_HOME="$TEST_HOME/.config" XDG_STATE_HOME="$TEST_STATE" \
     STRATPICK_NVIDIA_VERSION_FILE="$NVIDIA_FILE" STRATPICK_LOG=none \
@@ -570,6 +582,13 @@ out=$(env STRATPICK_CONFIG="$FIXTURES/bad.conf" \
     "$PICKER" --doctor 2>&1 || true)
 assert_contains "$out" "warn  config" "doctor reports config warnings"
 assert_contains "$out" "unknown key STRATPICK_FOO" "doctor shows the unknown key"
+
+echo ""
+echo "Test 34: man page version matches VERSION"
+manver=$(sed -n '1s/.*stratpick \([0-9][0-9.]*\)".*/\1/p' \
+    "$PROJECT_ROOT/docs/stratpicker.1")
+assert_eq "$manver" "$(cat "$PROJECT_ROOT/VERSION")" \
+    "man page version matches VERSION"
 
 # Summary
 echo ""
