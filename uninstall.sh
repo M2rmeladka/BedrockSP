@@ -15,6 +15,7 @@ PREFIX=${PREFIX:-/usr/local}
 DESTDIR=${DESTDIR:-}
 BINDIR=$PREFIX/bin
 SHAREDIR=$PREFIX/share/stratpick
+MANDIR=$PREFIX/share/man/man1
 BEDROCK_SHARE=${BEDROCK_SHARE:-/bedrock/share/session-picker}
 SYSTEMD_DIR=/etc/systemd/system
 GETTY_DROPIN=$SYSTEMD_DIR/getty@tty1.service.d
@@ -66,6 +67,7 @@ while [ $# -gt 0 ]; do
 			PREFIX=$2
 			BINDIR=$PREFIX/bin
 			SHAREDIR=$PREFIX/share/stratpick
+			MANDIR=$PREFIX/share/man/man1
 			shift 2
 			;;
 		--destdir)
@@ -145,6 +147,10 @@ for f in VERSION README.md LICENSE; do
 	remove_file "$(dest "$SHAREDIR/$f")"
 done
 remove_dir_if_empty "$(dest "$SHAREDIR")"
+for f in stratpicker.1 stratpick.1; do
+	remove_file "$(dest "$MANDIR/$f")"
+done
+remove_dir_if_empty "$(dest "$MANDIR")"
 
 # ---------------------------------------------------------------------------
 # Bedrock integration.

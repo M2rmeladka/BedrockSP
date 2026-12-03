@@ -448,6 +448,10 @@ assert_eq "$nv" "yes" "staged NVIDIA refresh helper installed"
 assert_eq "$timer" "yes" "staged systemd timer installed"
 [ -f "$STAGE/etc/systemd/system/getty@tty1.service.d/autologin.conf" ] && auto=yes || auto=no
 assert_eq "$auto" "yes" "staged autologin drop-in installed"
+[ -f "$STAGE/usr/share/man/man1/stratpicker.1" ] && man=yes || man=no
+assert_eq "$man" "yes" "staged man page installed"
+[ -L "$STAGE/usr/share/man/man1/stratpick.1" ] && manlink=yes || manlink=no
+assert_eq "$manlink" "yes" "staged stratpick man-page symlink installed"
 
 "$PROJECT_ROOT/uninstall.sh" --destdir "$STAGE" --prefix /usr --yes >/dev/null 2>&1
 [ -e "$STAGE/usr/bin/stratpicker" ] && left=yes || left=no
@@ -456,6 +460,10 @@ assert_eq "$left" "no" "staged picker removed"
 assert_eq "$left" "no" "staged Bedrock picker removed"
 [ -e "$STAGE/etc/systemd/system/getty@tty1.service.d/autologin.conf" ] && left=yes || left=no
 assert_eq "$left" "no" "staged managed autologin removed"
+[ -e "$STAGE/usr/share/man/man1/stratpicker.1" ] && left=yes || left=no
+assert_eq "$left" "no" "staged man page removed"
+[ -e "$STAGE/usr/share/man/man1/stratpick.1" ] && left=yes || left=no
+assert_eq "$left" "no" "staged man-page symlink removed"
 
 echo ""
 echo "Test 29: uninstall preserves a customised autologin file"
@@ -466,6 +474,102 @@ printf "[Service]\nExecStart=-/sbin/agetty --autologin custom %%I \$TERM\n" \
 "$PROJECT_ROOT/uninstall.sh" --destdir "$STAGE2" --prefix /usr --yes >/dev/null 2>&1
 [ -f "$STAGE2/etc/systemd/system/getty@tty1.service.d/autologin.conf" ] && kept=yes || kept=no
 assert_eq "$kept" "yes" "custom autologin file is preserved"
+
+echo ""
+echo "Test 30: --list --json"
+out=$(run_picker --list --json)
+assert_contains "$out" '"name":"Sway"' "JSON list contains Sway"
+assert_contains "$out" '"name":"Niri"' "JSON list contains Niri"
+assert_contains "$out" '"number":1' "JSON list contains numeric entries"
+json_valid=yes
+if command -v python3 >/dev/null 2>&1; then
+    printf '%s' "$out" | python3 -m json.tool >/dev/null 2>&1 || json_valid=no
+fi
+assert_eq "$json_valid" "yes" "JSON list is valid JSON"
+
+mkdir -p "$FIXTURES/json"
+printf '%s\n' \
+    '[Desktop Entry]' \
+    'Name=Quote "Session" \ Path' \
+    'Exec=/bin/true' \
+    'Type=Application' >"$FIXTURES/json/quote.desktop"
+out=$(run_picker_env "wayland|$FIXTURES/json" --list --json)
+assert_contains "$out" 'Quote \"Session\" \\ Path' \
+    "JSON escapes quotes and backslashes"
+json_valid=yes
+if command -v python3 >/dev/null 2>&1; then
+    printf '%s' "$out" | python3 -m json.tool >/dev/null 2>&1 || json_valid=no
+fi
+assert_eq "$json_valid" "yes" "escaped JSON still parses"
+
+out=$(run_picker_env "wayland|$FIXTURES/empty" --list --json)
+assert_eq "$out" "[]" "empty JSON list is an empty array"
+
+echo ""
+echo "Test 31: --dry-run --json"
+out=$(run_picker --dry-run "$sway_idx" --json)
+assert_contains "$out" '"environment": {' "JSON dry-run has an environment object"
+assert_contains "$out" '"GBM_BACKEND": "nvidia-drm"' "JSON dry-run has NVIDIA env"
+assert_contains "$out" '"STRATPICK_ACTIVE": "1"' "JSON dry-run marks the picker active"
+json_valid=yes
+if command -v python3 >/dev/null 2>&1; then
+    printf '%s' "$out" | python3 -m json.tool >/dev/null 2>&1 || json_valid=no
+fi
+assert_eq "$json_valid" "yes" "JSON dry-run is valid JSON"
+
+echo ""
+echo "Test 32: --doctor"
+out=$(run_picker --doctor)
+assert_contains "$out" "ok    sessions" "doctor reports sessions"
+assert_contains "$out" "0 error(s)" "doctor exits cleanly with fixtures"
+
+out=$(run_picker --doctor --json)
+assert_contains "$out" '"check":"sessions"' "JSON doctor contains the sessions check"
+json_valid=yes
+if command -v python3 >/dev/null 2>&1; then
+    printf '%s' "$out" | python3 -m json.tool >/dev/null 2>&1 || json_valid=no
+fi
+assert_eq "$json_valid" "yes" "JSON doctor is valid JSON"
+
+rc=0
+out=$(env \
+    HOME="$TEST_HOME" XDG_CONFIG_HOME="$TEST_HOME/.config" XDG_STATE_HOME="$TEST_STATE" \
+    STRATPICK_NVIDIA_VERSION_FILE="$NVIDIA_FILE" STRATPICK_LOG=none \
+    STRATPICK_DIRS="wayland|$FIXTURES/empty" \
+    "$PICKER" --doctor 2>&1) || rc=$?
+assert_eq "$rc" "1" "doctor exits 1 when there are no sessions"
+assert_contains "$out" "no Wayland session files found" "doctor names the missing sessions"
+assert_contains "$out" "1 error(s)" "doctor counts the error"
+
+echo ""
+echo "Test 33: config validation warnings"
+cat >"$FIXTURES/bad.conf" <<'EOF'
+# invalid test configuration
+STRATPICK_FOO=1
+STRATPICK_TIMEOUT=never
+STRATPICK_LOG_MAX_KB=-5
+EOF
+out=$(env STRATPICK_CONFIG="$FIXTURES/bad.conf" \
+    HOME="$TEST_HOME" XDG_CONFIG_HOME="$TEST_HOME/.config" XDG_STATE_HOME="$TEST_STATE" \
+    STRATPICK_NVIDIA_VERSION_FILE="$NVIDIA_FILE" STRATPICK_LOG=none \
+    STRATPICK_SESSION_STRATUM=arch \
+    STRATPICK_DIRS="wayland|$FIXTURES/wayland-sessions" \
+    "$PICKER" --test 2>&1 || true)
+assert_contains "$out" "config warnings:" "test mode shows config warnings"
+assert_contains "$out" "unknown key STRATPICK_FOO" "unknown STRATPICK_ key is reported"
+assert_contains "$out" "STRATPICK_TIMEOUT must be a non-negative integer" \
+    "non-numeric timeout is reported"
+assert_contains "$out" "STRATPICK_LOG_MAX_KB must be a non-negative integer" \
+    "negative log size is reported"
+
+out=$(env STRATPICK_CONFIG="$FIXTURES/bad.conf" \
+    HOME="$TEST_HOME" XDG_CONFIG_HOME="$TEST_HOME/.config" XDG_STATE_HOME="$TEST_STATE" \
+    STRATPICK_NVIDIA_VERSION_FILE="$NVIDIA_FILE" STRATPICK_LOG=none \
+    STRATPICK_SESSION_STRATUM=arch \
+    STRATPICK_DIRS="wayland|$FIXTURES/wayland-sessions" \
+    "$PICKER" --doctor 2>&1 || true)
+assert_contains "$out" "warn  config" "doctor reports config warnings"
+assert_contains "$out" "unknown key STRATPICK_FOO" "doctor shows the unknown key"
 
 # Summary
 echo ""

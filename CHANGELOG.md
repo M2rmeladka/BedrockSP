@@ -4,6 +4,39 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-03
+
+### Added
+
+- `--json` output for `--list`, `--dry-run N` and `--doctor`, with correct
+  escaping of quotes, backslashes and control characters.
+- `stratpicker --doctor`, a non-interactive health check covering Bedrock,
+  `brl`/`strat`, the init stratum, session discovery, logind, configuration,
+  the state directory, NVIDIA userspace compatibility, systemd units,
+  autologin and the installed picker. Errors exit 1; warnings do not.
+- Configuration validation: malformed lines, unknown `STRATPICK_*` keys,
+  non-numeric values and invalid NVIDIA policies produce actionable warnings
+  in `--test` and `--doctor` instead of being silently ignored.
+- `docs/stratpicker.1` and a `stratpick.1` compatibility symlink, installed by
+  `install.sh` and removed by `uninstall.sh`.
+- Tests for JSON list/dry-run/doctor output, escaping, the empty JSON array,
+  doctor exit status, config warnings, and man-page installation/removal.
+
+### Changed
+
+- CI now runs `make lint` and `make test`, so it cannot drift from local
+  checks; `actions/checkout` is updated to v5.
+- The suite is hermetic about stratum commands: the fake `strat` helper can
+  simulate programs that only exist inside a stratum, so the TryExec test no
+  longer depends on the host Arch installation.
+- README documents JSON output, `--doctor`, config validation and the man page.
+
+### Fixed
+
+- CI shellcheck: silence SC2329 on the trap-driven `cleanup` function.
+- CI tests: Test 27 previously depended on the host having
+  `plasma-dbus-run-session-if-needed` inside the Arch stratum.
+
 ## [0.1.3] - 2026-12-03
 
 This release is a full cleanup pass over the repository, installers, picker,

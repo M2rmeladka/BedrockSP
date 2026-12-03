@@ -24,8 +24,8 @@ The canonical command is **`stratpicker`**. The installer also creates a
   timeout.
 - Logs picker decisions and session output to `~/.local/state/stratpicker/`,
   with log rotation and pruning.
-- Provides `--list`, `--test`, `--dry-run`, `--version` for scripting and
-  debugging.
+- Provides `--list`, `--test`, `--doctor`, `--dry-run`, `--json`, `--version`
+  for scripting and debugging.
 
 ## What it doesn't do
 
@@ -74,6 +74,7 @@ Installed paths:
 | `/usr/local/bin/stratpicker` | canonical picker command |
 | `/usr/local/bin/stratpick` | compatibility symlink |
 | `/usr/local/share/stratpick/` | version, README, license |
+| `/usr/local/share/man/man1/stratpicker.1` | manual page |
 | `/bedrock/share/session-picker/session-picker` | shared cross-stratum picker |
 | `/bedrock/share/session-picker/stratpicker` | symlink to the shared picker |
 | `/bedrock/share/session-picker/refresh-nvidia-compat` | NVIDIA compat helper |
@@ -142,7 +143,9 @@ drop-in in place.
 ```bash
 stratpicker                    # interactive menu
 stratpicker --list             # machine-readable TSV list
+stratpicker --list --json      # machine-readable JSON list
 stratpicker --test             # menu + diagnostics without launching
+stratpicker --doctor           # health checks; exit 1 on errors
 stratpicker --dry-run N        # parsed command/env for entry N
 stratpicker --version
 ```
@@ -152,6 +155,29 @@ stratpicker --version
 ```
 number  type  stratum  name  exec  desktop-names  id
 ```
+
+`--json` is supported with `--list`, `--dry-run N` and `--doctor`.
+The flag may appear before or after the mode option.
+
+### JSON and health checks
+
+```bash
+# All sessions as JSON (numbers, strata, exec commands, desktop names)
+stratpicker --list --json
+
+# Exact command and environment for entry 3 as JSON
+stratpicker --dry-run 3 --json
+
+# Pre-flight checks as JSON; exit status is 1 if an error was found
+stratpicker --doctor --json
+```
+
+`--doctor` checks the Bedrock root, `brl`/`strat`, the init stratum, session
+discovery, the logind session, configuration warnings, the state directory,
+the NVIDIA module/userspace match, the systemd units, the tty1 autologin
+drop-in and the installed picker. Warnings do not fail the check; errors do.
+The same information is available to humans from `--test` and to scripts from
+the JSON doctor output.
 
 ## Configuration
 
@@ -181,6 +207,10 @@ machines that must keep the integrated GPU as the default renderer, or when
 the NVIDIA userspace does not match the kernel module.
 
 See `examples/stratpick.conf` for a commented example.
+
+Configuration files are validated. Unknown `STRATPICK_*` keys, malformed
+lines and invalid numeric or policy values are reported by `--test` and
+`--doctor` without preventing the picker from starting.
 
 ### Environment variables
 
@@ -278,6 +308,7 @@ STRATPICK_SESSION_STRATUM=arch STRATPICK_DIRS="wayland|/path" \
   that does not exist inside the session's stratum.
 - Run `stratpicker --test` and inspect the init stratum and log path.
 - Run `stratpicker --list` and check the `stratum` column.
+- Run `stratpicker --doctor` to check discovery, config and logind in one pass.
 - Verify `brl list` returns the expected strata. After `brl fetch`, run
   `sudo brl apply`.
 
@@ -299,6 +330,7 @@ STRATPICK_SESSION_STRATUM=arch STRATPICK_DIRS="wayland|/path" \
 - Check that `/bedrock/strata/<stratum>/usr/share/wayland-sessions/` contains
   `.desktop` files.
 - Run `stratpicker --test` to see the init stratum and diagnostics.
+- Run `stratpicker --doctor` for a non-interactive health check.
 - On a non-Bedrock system, install a Wayland session under
   `/usr/share/wayland-sessions/`.
 

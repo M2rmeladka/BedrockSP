@@ -1,0 +1,246 @@
+.TH STRATPICKER 1 "2026-12-03" "stratpick 0.1.4" "User Commands"
+.SH NAME
+stratpicker, stratpick \- Bedrock Linux Wayland session picker
+.SH SYNOPSIS
+.B stratpicker
+.RB [ \-\-list | \-\-test | \-\-doctor | \-\-dry-run
+.IR N ]
+.RB [ \-\-json ]
+.br
+.B stratpicker
+.RB [ \-\-version | \-\-help ]
+.SH DESCRIPTION
+.B stratpicker
+is a small text-mode session picker for Bedrock Linux and other
+systemd/logind systems.
+It is normally started from a tty1 autologin shell and replaces a display
+manager: it lists the available Wayland sessions, prepares a clean session
+environment, and launches the selected compositor inside the real logind
+session.
+.PP
+Session files are discovered in every enabled stratum.
+Sessions that live in a different stratum are started through
+.BR /bedrock/bin/strat .
+X11 session files are intentionally ignored because the picker does not start
+an X server.
+.PP
+The canonical command is
+.BR stratpicker ;
+.B stratpick
+is installed as a compatibility symlink.
+.SH OPTIONS
+.TP
+.B \-\-list
+Print the discovered sessions as tab-separated values with the columns
+.IR number , " type", " stratum", " name", " exec", " desktopNames"
+and
+.IR id .
+.TP
+.B \-\-test
+Show the interactive menu and diagnostics without launching a session.
+.TP
+.B \-\-doctor
+Run non-interactive health checks for Bedrock, session discovery, logind,
+configuration, state directory, NVIDIA compatibility, systemd units,
+autologin and the installed picker.
+The exit status is 1 if an error was found; warnings do not fail the check.
+.TP
+.BI \-\-dry\-run " N"
+Print the parsed command and environment for entry
+.IR N
+without launching it.
+.TP
+.B \-\-json
+Emit JSON instead of the human-readable output.
+Supported with
+.BR \-\-list ,
+.B \-\-dry\-run
+and
+.BR \-\-doctor .
+.TP
+.B \-\-version
+Print the version and exit.
+.TP
+.BR \-h ", " \-\-help
+Show a short usage summary.
+.PP
+With no arguments,
+.B stratpicker
+shows the menu and launches the selected session.
+Press
+.B q
+to drop to a shell.
+.SH CONFIGURATION
+Configuration files use
+.I KEY=VALUE
+lines and are parsed, not sourced.
+The following files are loaded in order, later files overriding earlier
+ones:
+.PP
+.RS 4
+.I /etc/stratpick.conf
+.br
+.I ${XDG_CONFIG_HOME:-$HOME/.config}/stratpick/config
+.br
+.I $STRATPICK_CONFIG
+.RE
+.PP
+Environment variables override all configuration files.
+The supported keys are:
+.TP
+.B STRATPICK_NVIDIA
+One of
+.BR auto ,
+.B on
+or
+.BR off .
+With
+.BR auto ,
+the NVIDIA environment and the Sway
+.B \-\-unsupported\-gpu
+flag are enabled when the NVIDIA kernel module is loaded.
+.TP
+.B STRATPICK_TIMEOUT
+Seconds to wait before auto-launching the last choice.
+0 disables the timeout.
+.TP
+.B STRATPICK_LAST_CHOICE
+Set to 0 to stop remembering the last selection.
+.TP
+.B STRATPICK_LOG
+Log file path, or
+.B none
+to disable logging.
+.TP
+.B STRATPICK_LOG_KEEP
+Number of session logs to keep (default 20).
+.TP
+.B STRATPICK_LOG_MAX_KB
+Rotate
+.I picker.log
+above this size in kilobytes (default 1024).
+.SH ENVIRONMENT
+.TP
+.B STRATPICK_DIRS
+Custom session directories as
+.I type|path
+pairs separated by
+.BR | ,
+or one pair per line.
+.TP
+.B STRATPICK_DIRS_WAYLAND
+Space-separated Wayland session directories.
+.TP
+.B STRATPICK_DIRS_X11
+Space-separated X11 session directories (hidden by the picker, but available
+to the discovery code).
+.TP
+.B STRATPICK_CHOICE
+Preselected entry number for tests, autorun and
+.BR \-\-dry\-run .
+.TP
+.B STRATPICK_AUTORUN
+Set to 1 to launch
+.B STRATPICK_CHOICE
+without prompting.
+.TP
+.B STRATPICK_NO_PAUSE
+Set to 1 to skip the "Press Enter" pause after a failed session.
+.TP
+.B STRATPICK_CONFIG
+Additional configuration file.
+.TP
+.B STRATPICK_NVIDIA_VERSION_FILE
+Read the NVIDIA module version from this file instead of
+.IR /proc/driver/nvidia/version .
+This is a test hook and is also useful in containers.
+.TP
+.B STRATPICK_ACTIVE
+Internal marker exported while a session is launching.
+Login-shell hooks must not start another picker when it is set.
+.PP
+The legacy
+.B SESSION_PICKER_*
+names are accepted as aliases for the matching
+.B STRATPICK_*
+variables.
+The new name wins when both are set.
+.SH FILES
+.TP
+.I /etc/stratpick.conf
+System-wide configuration.
+.TP
+.I ${XDG_CONFIG_HOME:-$HOME/.config}/stratpick/config
+Per-user configuration.
+.TP
+.I ${XDG_STATE_HOME:-$HOME/.local/state}/stratpicker/
+State directory containing
+.IR picker.log ,
+session logs,
+.I last-session.log
+and
+.IR last-choice .
+.TP
+.I /bedrock/share/session-picker/
+Shared picker, NVIDIA compatibility helper and systemd units on Bedrock.
+.SH EXIT STATUS
+.TP
+.B 0
+Success.
+.TP
+.B 1
+.B \-\-doctor
+found at least one error.
+.TP
+.B 2
+Invalid command-line usage or an invalid menu selection.
+.PP
+When a session exits, its status is returned by the picker.
+.SH EXAMPLES
+List sessions as JSON:
+.PP
+.RS 4
+.EX
+stratpicker \-\-list \-\-json
+.EE
+.RE
+.PP
+Inspect entry 3 without launching it:
+.PP
+.RS 4
+.EX
+stratpicker \-\-dry\-run 3
+.EE
+.RE
+.PP
+Run the pre-flight checks from a support script:
+.PP
+.RS 4
+.EX
+stratpicker \-\-doctor \-\-json
+.EE
+.RE
+.PP
+Test session discovery as if the machine had booted the
+.I arch
+stratum:
+.PP
+.RS 4
+.EX
+STRATPICK_INIT_STRATUM=arch STRATPICK_LOG=none stratpicker \-\-list
+.EE
+.RE
+.SH NOTES
+Autologin on tty1 gives anyone with physical access a user session.
+Use the picker only on single-user machines.
+Session logs may contain program output; set
+.B STRATPICK_LOG=none
+to disable them.
+.SH SEE ALSO
+.BR systemd-logind (8),
+.BR systemctl (1),
+.BR brl (1),
+.BR strat (1)
+.PP
+The project home page is
+.IR https://github.com/M2rmeladka/BedrockSP .

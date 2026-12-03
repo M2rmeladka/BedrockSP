@@ -18,6 +18,7 @@ PREFIX=${PREFIX:-/usr/local}
 DESTDIR=${DESTDIR:-}
 BINDIR=$PREFIX/bin
 SHAREDIR=$PREFIX/share/stratpick
+MANDIR=$PREFIX/share/man/man1
 BEDROCK_SHARE=${BEDROCK_SHARE:-/bedrock/share/session-picker}
 SYSTEMD_DIR=/etc/systemd/system
 GETTY_DROPIN=$SYSTEMD_DIR/getty@tty1.service.d
@@ -104,6 +105,7 @@ while [ $# -gt 0 ]; do
 			PREFIX=$2
 			BINDIR=$PREFIX/bin
 			SHAREDIR=$PREFIX/share/stratpick
+			MANDIR=$PREFIX/share/man/man1
 			shift 2
 			;;
 		--destdir)
@@ -173,6 +175,9 @@ install_dir "$SHAREDIR"
 install_file 644 "$SCRIPT_DIR/VERSION" "$SHAREDIR/VERSION"
 install_file 644 "$SCRIPT_DIR/README.md" "$SHAREDIR/README.md"
 install_file 644 "$SCRIPT_DIR/LICENSE" "$SHAREDIR/LICENSE"
+install_dir "$MANDIR"
+install_file 644 "$SCRIPT_DIR/docs/stratpicker.1" "$MANDIR/stratpicker.1"
+link_to stratpicker.1 "$(dest "$MANDIR")/stratpick.1"
 
 # ---------------------------------------------------------------------------
 # Bedrock integration

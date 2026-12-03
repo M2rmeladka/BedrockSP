@@ -10,7 +10,7 @@
 
 set -u
 
-STRATPICK_VERSION=0.1.3
+STRATPICK_VERSION=0.1.4
 
 INIT_STRATUM=$(basename "$(readlink -f /bedrock/run/init-alias 2>/dev/null)" 2>/dev/null)
 # Test hook: simulate a different booted stratum without changing init-alias.
@@ -53,10 +53,15 @@ SEL_ID=
 LAST_ID=
 LAST_NUM=
 NVIDIA_VERSION=
+JSON=0
+CONFIG_ISSUES=
+CONFIG_FILES=
+DOCTOR_FILE=
 
 usage() {
 	cat <<'USAGE'
-Usage: stratpicker [--list | --test | --dry-run N | --version]
+Usage: stratpicker [--list | --test | --doctor | --dry-run N | --version]
+                   [--json]
 
 With no arguments, show the session menu and launch the selected session.
 Only Wayland sessions are listed: the picker runs inside a tty login session
@@ -65,7 +70,9 @@ and does not start an X server for X11 sessions.
 Options:
   --list          print the discovered sessions as TSV
   --test          show the menu and diagnostics without launching
+  --doctor        run health checks; exit 1 if any check fails
   --dry-run N     show the parsed command and environment for entry N
+  --json          machine-readable JSON for --list, --dry-run and --doctor
   --version       print the version and exit
   -h, --help      show this help
 
@@ -104,18 +111,29 @@ config_log_keep=20
 config_log_max_kb=1024
 config_log=
 
+config_issue() {
+	CONFIG_ISSUES="${CONFIG_ISSUES}${1}
+"
+}
+
 load_config() {
 	config_file=$1
 	[ -r "$config_file" ] || return 0
-
+	CONFIG_FILES="${CONFIG_FILES}${config_file}
+"
+	lineno=0
 	while IFS= read -r line || [ -n "$line" ]; do
+		lineno=$((lineno + 1))
 		line=$(printf '%s\n' "$line" | tr -d '\r')
 		case "$line" in
 			''|'#'*) continue ;;
 		esac
 		case "$line" in
 			*=*) ;;
-			*) continue ;;
+			*)
+				config_issue "$config_file:$lineno: expected KEY=VALUE"
+				continue
+				;;
 		esac
 
 		key=${line%%=*}
@@ -134,6 +152,38 @@ load_config() {
 			STRATPICK_LOG_KEEP) config_log_keep=$value ;;
 			STRATPICK_LOG_MAX_KB) config_log_max_kb=$value ;;
 			STRATPICK_LOG) config_log=$value ;;
+			STRATPICK_*)
+				config_issue "$config_file:$lineno: unknown key $key"
+				continue
+				;;
+			*) continue ;;
+		esac
+
+		case "$key" in
+			STRATPICK_NVIDIA)
+				case "$value" in
+					auto|on|off) ;;
+					*)
+						config_issue "$config_file:$lineno: invalid NVIDIA policy '$value' (use auto, on or off)"
+						config_nvidia=auto
+						;;
+				esac
+				;;
+			STRATPICK_TIMEOUT|STRATPICK_LOG_KEEP|STRATPICK_LOG_MAX_KB)
+				case "$value" in
+					''|*[!0-9]*)
+						config_issue "$config_file:$lineno: $key must be a non-negative integer"
+						;;
+				esac
+				;;
+			STRATPICK_LAST_CHOICE)
+				case "$value" in
+					0|1) ;;
+					*)
+						config_issue "$config_file:$lineno: STRATPICK_LAST_CHOICE must be 0 or 1"
+						;;
+				esac
+				;;
 		esac
 	done <"$config_file"
 }
@@ -168,6 +218,15 @@ case "$STRATPICK_LOG_KEEP" in
 esac
 case "$STRATPICK_LOG_MAX_KB" in
 	''|*[!0-9]*) STRATPICK_LOG_MAX_KB=1024 ;;
+esac
+case "$STRATPICK_NVIDIA" in
+	auto|'') STRATPICK_NVIDIA=auto ;;
+	on|1|yes|true|True|TRUE) STRATPICK_NVIDIA=on ;;
+	off|0|no|false|False|FALSE) STRATPICK_NVIDIA=off ;;
+	*)
+		config_issue "environment: invalid STRATPICK_NVIDIA '$STRATPICK_NVIDIA' (use auto, on or off)"
+		STRATPICK_NVIDIA=auto
+		;;
 esac
 
 # ---------------------------------------------------------------------------
@@ -268,6 +327,7 @@ cleanup() {
 	[ -n "${LIST:-}" ] && rm -f "$LIST" "$LIST.tmp" 2>/dev/null
 	[ -n "${SEEN_BASE:-}" ] && rm -f "$SEEN_BASE" 2>/dev/null
 	[ -n "${SEEN_NAME:-}" ] && rm -f "$SEEN_NAME" 2>/dev/null
+	[ -n "${DOCTOR_FILE:-}" ] && rm -f "$DOCTOR_FILE" 2>/dev/null
 	return 0
 }
 trap cleanup EXIT
@@ -729,7 +789,210 @@ show_diagnostics() {
 	if [ -n "${LAST_NUM:-}" ]; then
 		printf '  last choice: %s (entry %s)\n' "$LAST_ID" "$LAST_NUM"
 	fi
+	if [ -n "$CONFIG_ISSUES" ]; then
+		printf '  config warnings:\n'
+		printf '%s' "$CONFIG_ISSUES" | sed 's/^/    /'
+	fi
 	printf '  X11 sessions: hidden (the picker does not start an X server)\n'
+}
+
+# ---------------------------------------------------------------------------
+# Doctor
+# ---------------------------------------------------------------------------
+doctor_add() {
+	status=$1
+	check=$2
+	message=$3
+	# Keep the TSV/JSON collector well-formed even if a config value
+	# contains tabs or control characters.
+	message=$(printf '%s' "$message" | tr '\t\r\n' '   ')
+	printf '%s\t%s\t%s\n' "$status" "$check" "$message" >>"$DOCTOR_FILE"
+	if [ "$JSON" = 0 ]; then
+		printf '  %-5s %-20s %s\n' "$status" "$check" "$message"
+	fi
+}
+
+doctor_logind_session() {
+	tty_name=$(tty 2>/dev/null | sed 's|^/dev/||')
+	case "$tty_name" in
+		tty[0-9]*) ;;
+		*) return 1 ;;
+	esac
+	command -v loginctl >/dev/null 2>&1 || return 1
+	loginctl list-sessions --no-legend 2>/dev/null |
+		awk -v tty="$tty_name" '{
+			for (i = 1; i <= NF; i++)
+				if ($i == tty) { print $1; exit }
+		}'
+}
+
+doctor() {
+	DOCTOR_FILE=$(mktemp "${TMPDIR:-/tmp}/stratpicker-doctor.XXXXXX") || {
+		printf 'stratpicker: cannot create temporary file\n' >&2
+		return 1
+	}
+
+	if [ "$JSON" = 0 ]; then
+		printf '\n  stratpicker doctor\n\n'
+	fi
+
+	if [ -d /bedrock ]; then
+		doctor_add ok bedrock "/bedrock present"
+		if command -v brl >/dev/null 2>&1; then
+			doctor_add ok brl "$(command -v brl)"
+		else
+			doctor_add error brl "brl not found in PATH"
+		fi
+		if command -v strat >/dev/null 2>&1; then
+			doctor_add ok strat "$(command -v strat)"
+		else
+			doctor_add error strat "strat not found in PATH"
+		fi
+	else
+		doctor_add warn bedrock "not a Bedrock system; running in generic mode"
+	fi
+
+	if [ -n "${INIT_STRATUM:-}" ]; then
+		doctor_add ok init-stratum "$INIT_STRATUM"
+	else
+		doctor_add warn init-stratum "cannot resolve /bedrock/run/init-alias"
+	fi
+
+	rows=$(wc -l <"${LIST:-/dev/null}" 2>/dev/null || printf '0')
+	rows=${rows##* }
+	if [ "${rows:-0}" -gt 0 ] 2>/dev/null; then
+		doctor_add ok sessions "$rows Wayland session(s)"
+	else
+		doctor_add error sessions "no Wayland session files found"
+	fi
+
+	if [ -n "${XDG_SESSION_ID:-}" ]; then
+		doctor_add ok logind "session ${XDG_SESSION_ID}"
+	else
+		session_id=$(doctor_logind_session || true)
+		if [ -n "$session_id" ]; then
+			doctor_add ok logind "session $session_id"
+		else
+			tty_name=$(tty 2>/dev/null | sed 's|^/dev/||')
+			case "$tty_name" in
+				tty[0-9]*) doctor_add warn logind "no logind session for $tty_name" ;;
+				*) doctor_add warn logind "not running on a tty" ;;
+			esac
+		fi
+	fi
+
+	if [ -n "$CONFIG_ISSUES" ]; then
+		printf '%s' "$CONFIG_ISSUES" | while IFS= read -r issue; do
+			[ -n "$issue" ] || continue
+			doctor_add warn config "$issue"
+		done
+	elif [ -n "$CONFIG_FILES" ]; then
+		count=$(printf '%s' "$CONFIG_FILES" | grep -c . || true)
+		doctor_add ok config "$count file(s) loaded"
+	else
+		doctor_add ok config "no config files (defaults)"
+	fi
+
+	if [ -d "$STATE_DIR" ]; then
+		if [ -w "$STATE_DIR" ]; then
+			doctor_add ok state-dir "$STATE_DIR"
+		else
+			doctor_add error state-dir "$STATE_DIR is not writable"
+		fi
+	else
+		state_parent=$(dirname "$STATE_DIR")
+		if [ -w "$state_parent" ]; then
+			doctor_add ok state-dir "$STATE_DIR (will be created)"
+		else
+			doctor_add error state-dir "cannot create $STATE_DIR"
+		fi
+	fi
+
+	case "$STRATPICK_NVIDIA" in
+		auto|on|off) doctor_add ok nvidia-policy "$STRATPICK_NVIDIA" ;;
+		*) doctor_add warn nvidia-policy "invalid policy $STRATPICK_NVIDIA (using auto)" ;;
+	esac
+
+	if [ -n "${NVIDIA_VERSION:-}" ]; then
+		doctor_add ok nvidia-module "$NVIDIA_VERSION"
+		nvidia_dir=/bedrock/share/session-picker/nvidia-compat
+		if [ -r "$nvidia_dir/VERSION" ]; then
+			cver=$(cat "$nvidia_dir/VERSION" 2>/dev/null)
+			if [ "$cver" = "$NVIDIA_VERSION" ]; then
+				doctor_add ok nvidia-compat "$cver"
+			else
+				doctor_add warn nvidia-compat \
+					"module $NVIDIA_VERSION, userspace $cver; run refresh-nvidia-compat"
+			fi
+			if [ -e "$nvidia_dir/libEGL_nvidia.so.0" ] &&
+				[ -e "$nvidia_dir/libnvidia-ml.so.1" ]; then
+				doctor_add ok nvidia-libs "EGL and NVML links present"
+			else
+				doctor_add warn nvidia-libs \
+					"compat symlinks are incomplete; run refresh-nvidia-compat"
+			fi
+		else
+			doctor_add warn nvidia-compat \
+				"compat farm missing; run refresh-nvidia-compat"
+		fi
+	else
+		doctor_add ok nvidia-module "not loaded; compat not needed"
+	fi
+
+	if [ -d /bedrock/share/session-picker ] &&
+		command -v systemctl >/dev/null 2>&1 &&
+		[ -d /run/systemd/system ]; then
+		for unit in bedrock-nvidia-compat.service bedrock-nvidia-compat.timer; do
+			if systemctl is-enabled "$unit" >/dev/null 2>&1; then
+				doctor_add ok "unit-$unit" "enabled"
+			else
+				doctor_add warn "unit-$unit" "not enabled"
+			fi
+		done
+	fi
+
+	autologin=/etc/systemd/system/getty@tty1.service.d/autologin.conf
+	if [ -e "$autologin" ] || [ -L "$autologin" ]; then
+		if grep -q -- '--autologin ' "$autologin" 2>/dev/null; then
+			doctor_add ok autologin "tty1 autologin configured"
+		else
+			doctor_add warn autologin "drop-in present but no --autologin"
+		fi
+	else
+		doctor_add warn autologin "tty1 autologin drop-in not installed"
+	fi
+
+	if command -v stratpicker >/dev/null 2>&1; then
+		doctor_add ok picker "$(command -v stratpicker)"
+	else
+		doctor_add warn picker "stratpicker is not in PATH"
+	fi
+
+	errors=$(awk -F '\t' '$1 == "error" { n++ } END { print n + 0 }' "$DOCTOR_FILE")
+	warnings=$(awk -F '\t' '$1 == "warn" { n++ } END { print n + 0 }' "$DOCTOR_FILE")
+
+	if [ "$JSON" = 1 ]; then
+		awk -F '\t' '
+			function esc(s) {
+				gsub(/\\/, "\\\\", s)
+				gsub(/"/, "\\\"", s)
+				gsub(/\t/, "\\t", s)
+				gsub(/\r/, "\\r", s)
+				return s
+			}
+			BEGIN { print "[" }
+			{
+				if (NR > 1) printf ",\n"
+				printf "  {\"status\":\"%s\",\"check\":\"%s\",\"message\":\"%s\"}",
+					esc($1), esc($2), esc($3)
+			}
+			END { printf "\n]\n" }
+		' "$DOCTOR_FILE"
+	else
+		printf '\n  summary: %s error(s), %s warning(s)\n' "$errors" "$warnings"
+	fi
+
+	[ "$errors" -eq 0 ] 2>/dev/null
 }
 
 parse_choice() {
@@ -946,6 +1209,74 @@ dry_run() {
 	printf 'log=%s\n' "$LOG"
 }
 
+json_escape() {
+	printf '%s' "$1" | awk '
+		BEGIN { ORS = "" }
+		{
+			gsub(/\\/, "\\\\")
+			gsub(/"/, "\\\"")
+			gsub(/\t/, "\\t")
+			gsub(/\r/, "\\r")
+			if (NR > 1) printf "\\n"
+			print
+		}
+	'
+}
+
+list_json() {
+	if [ ! -s "${LIST:-}" ]; then
+		printf '[]\n'
+		return 0
+	fi
+	awk -F '\t' '
+		function esc(s) {
+			gsub(/\\/, "\\\\", s)
+			gsub(/"/, "\\\"", s)
+			gsub(/\t/, "\\t", s)
+			gsub(/\r/, "\\r", s)
+			return s
+		}
+		BEGIN { print "[" }
+		{
+			if (NR > 1) printf ",\n"
+			printf "  {\"number\":%d,\"type\":\"%s\",\"stratum\":\"%s\",\"name\":\"%s\",\"exec\":\"%s\",\"desktopNames\":\"%s\",\"id\":\"%s\"}",
+				$1, esc($2), esc($3), esc($4), esc($5), esc($6), esc($7)
+		}
+		END { printf "\n]\n" }
+	' "$LIST"
+}
+
+dry_run_json() {
+	prepare_env
+	printf '{\n'
+	printf '  "number": %s,\n' "$SEL_NUM"
+	printf '  "name": "%s",\n' "$(json_escape "$SEL_NAME")"
+	printf '  "type": "%s",\n' "$(json_escape "$SEL_TYPE")"
+	printf '  "stratum": "%s",\n' "$(json_escape "$SEL_STRATUM")"
+	printf '  "id": "%s",\n' "$(json_escape "$SEL_ID")"
+	printf '  "desktop": "%s",\n' "$(json_escape "$SEL_DESK")"
+	printf '  "exec": "%s",\n' "$(json_escape "$SEL_EXEC")"
+	printf '  "environment": {\n'
+	printf '    "XDG_SESSION_TYPE": "%s",\n' "$(json_escape "$XDG_SESSION_TYPE")"
+	printf '    "XDG_SESSION_DESKTOP": "%s",\n' "$(json_escape "$XDG_SESSION_DESKTOP")"
+	printf '    "XDG_CURRENT_DESKTOP": "%s",\n' "$(json_escape "$XDG_CURRENT_DESKTOP")"
+	printf '    "DESKTOP_SESSION": "%s",\n' "$(json_escape "$DESKTOP_SESSION")"
+	printf '    "XDG_SESSION_ID": "%s",\n' "$(json_escape "${XDG_SESSION_ID:-}")"
+	printf '    "XDG_SESSION_PATH": "%s",\n' "$(json_escape "${XDG_SESSION_PATH:-}")"
+	printf '    "XDG_SEAT": "%s",\n' "$(json_escape "${XDG_SEAT:-}")"
+	printf '    "XDG_VTNR": "%s",\n' "$(json_escape "${XDG_VTNR:-}")"
+	printf '    "STRATPICK_ACTIVE": "%s",\n' "$(json_escape "${STRATPICK_ACTIVE:-}")"
+	printf '    "XDG_RUNTIME_DIR": "%s",\n' "$(json_escape "${XDG_RUNTIME_DIR:-}")"
+	printf '    "DBUS_SESSION_BUS_ADDRESS": "%s",\n' "$(json_escape "${DBUS_SESSION_BUS_ADDRESS:-}")"
+	printf '    "STRATPICK_NVIDIA": "%s",\n' "$(json_escape "$STRATPICK_NVIDIA")"
+	printf '    "NVIDIA_VERSION": "%s",\n' "$(json_escape "$NVIDIA_VERSION")"
+	printf '    "GBM_BACKEND": "%s",\n' "$(json_escape "${GBM_BACKEND:-}")"
+	printf '    "WLR_NO_HARDWARE_CURSORS": "%s"\n' "$(json_escape "${WLR_NO_HARDWARE_CURSORS:-}")"
+	printf '  },\n'
+	printf '  "log": "%s"\n' "$(json_escape "$LOG")"
+	printf '}\n'
+}
+
 read_answer() {
 	answer=
 	timed_out=0
@@ -973,32 +1304,53 @@ read_answer() {
 mode=interactive
 choice=${STRATPICK_CHOICE:-}
 
-# shellcheck disable=SC2209  # false positive: case patterns look like command subs
-case "${1:-}" in
-	--list) mode=list ;;
-	--test) mode=test ;;
-	--dry-run)
-		mode=dryrun
-		[ $# -ge 2 ] && choice=$2
-		;;
-	--version)
-		printf 'stratpicker %s\n' "$STRATPICK_VERSION"
-		exit 0
-		;;
-	--help|-h)
-		usage
-		exit 0
-		;;
-	"") ;;
-	*)
-		usage >&2
-		exit 2
-		;;
-esac
+while [ $# -gt 0 ]; do
+	case "$1" in
+		--json) JSON=1 ;;
+		--list) mode=list ;;
+		--test) mode='test' ;;
+		--doctor) mode=doctor ;;
+		--dry-run)
+			mode=dryrun
+			if [ $# -ge 2 ]; then
+				case "$2" in
+					--*) ;;
+					*)
+						choice=$2
+						shift
+						;;
+				esac
+			fi
+			;;
+		--version)
+			printf 'stratpicker %s\n' "$STRATPICK_VERSION"
+			exit 0
+			;;
+		--help|-h)
+			usage
+			exit 0
+			;;
+		*)
+			usage >&2
+			exit 2
+			;;
+	esac
+	shift
+done
 
-# shellcheck disable=SC2209  # false positive: assignment, not command sub
-[ "${STRATPICK_TEST:-0}" = 1 ] && mode=test
+# shellcheck disable=SC2209  # "test" is a mode name, not a command
+[ "${STRATPICK_TEST:-0}" = 1 ] && mode='test'
 [ "${STRATPICK_DRY_RUN:-0}" = 1 ] && mode=dryrun
+
+if [ "$JSON" = 1 ]; then
+	case "$mode" in
+		list|dryrun|doctor) ;;
+		*)
+			printf 'stratpicker: --json is only supported with --list, --dry-run and --doctor\n' >&2
+			exit 2
+			;;
+	esac
+fi
 
 NVIDIA_VERSION=$(nvidia_module_version 2>/dev/null || true)
 STRATA_LIST=$(strata_priority)
@@ -1007,7 +1359,11 @@ load_last_choice
 
 case "$mode" in
 	list)
-		cat "$LIST"
+		if [ "$JSON" = 1 ]; then
+			list_json
+		else
+			cat "$LIST"
+		fi
 		exit 0
 		;;
 	test)
@@ -1021,6 +1377,10 @@ case "$mode" in
 		log "test end rows=$(wc -l <"$LIST")"
 		exit 0
 		;;
+	doctor)
+		doctor
+		exit $?
+		;;
 	dryrun)
 		if [ -z "$choice" ]; then
 			show_menu >&2
@@ -1030,7 +1390,11 @@ case "$mode" in
 			printf 'Invalid choice: %s\n' "$choice" >&2
 			exit 2
 		fi
-		dry_run
+		if [ "$JSON" = 1 ]; then
+			dry_run_json
+		else
+			dry_run
+		fi
 		exit 0
 		;;
 esac
