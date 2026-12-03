@@ -12,29 +12,15 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      
+
       - name: Install shellcheck
         run: |
           sudo apt-get update
           sudo apt-get install -y shellcheck
-      
-      - name: Run shellcheck on all project scripts
-        run: |
-          shellcheck -s sh src/stratpick/stratpick
-          shellcheck -s sh test/run_tests.sh
-          shellcheck -s sh install.sh
-          shellcheck -s sh uninstall.sh
-          shellcheck -s sh scripts/setup-bedrock.sh
-          shellcheck -s sh contrib/nvidia-compat/refresh-nvidia-compat
-      
-      - name: Run test suite with verbose output
-        run: |
-          chmod +x test/run_tests.sh
-          ./test/run_tests.sh 2>&1 | tee test-output.txt
-          # Check all tests passed
-          if grep -q "=== Summary ===" test-output.txt && grep -q "PASS.*0 failed" test-output.txt; then
-            echo "All tests passed"
-          else
-            echo "Some tests failed, exiting with error"
-            exit 1
-          fi
+          shellcheck --version
+
+      - name: Lint
+        run: make lint
+
+      - name: Test
+        run: make test

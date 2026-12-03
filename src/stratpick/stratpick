@@ -263,7 +263,7 @@ new_session_log() {
 	ln -sfn "$SESSION_LOG" "$LOG_DIR/last-session.log" 2>/dev/null || true
 }
 
-# shellcheck disable=SC2317  # called via trap
+# shellcheck disable=SC2317,SC2329  # called via trap
 cleanup() {
 	[ -n "${LIST:-}" ] && rm -f "$LIST" "$LIST.tmp" 2>/dev/null
 	[ -n "${SEEN_BASE:-}" ] && rm -f "$SEEN_BASE" 2>/dev/null
